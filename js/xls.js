@@ -1,7 +1,7 @@
 // Выгрузка в Excel: библиотека SheetJS подгружается только при нажатии кнопки
 const LIB_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 let libPromise = null;
-function loadLib() {
+export function loadLib() {
   if (window.XLSX) return Promise.resolve(window.XLSX);
   if (!libPromise) libPromise = new Promise((res, rej) => {
     const s = document.createElement('script'); s.src = LIB_URL;

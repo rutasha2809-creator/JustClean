@@ -15,6 +15,10 @@ export function createApi() {
     return out;
   }
   return {
+    async importStatement(args) {
+      const { data, error } = await sb.rpc('cl_import_statement', args);
+      fail(error); return data;
+    },
     async session() { const { data } = await sb.auth.getSession(); return data.session ? { email: data.session.user.email, id: data.session.user.id } : null; },
     async signIn(email, password) { const { error } = await sb.auth.signInWithPassword({ email, password }); fail(error); },
     async signUp(email, password) { const { data, error } = await sb.auth.signUp({ email, password }); fail(error); return { needsConfirm: !data.session }; },
