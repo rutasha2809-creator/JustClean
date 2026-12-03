@@ -93,11 +93,17 @@ async function boot() {
 function renderLogin(msg = '') {
   $('#app').innerHTML = `<div class="login"><div class="card"><h2 style="margin:0">Управленческий учёт</h2>
     <label>Email<input id="em" type="email" autocomplete="username"></label>
-    <label>Пароль<input id="pw" type="password" autocomplete="current-password"></label>
+    <label>Пароль <input id="pw" type="password" autocomplete="current-password"> <button type="button" class="link" id="show-pw" aria-controls="pw" aria-pressed="false">Показать</button></label>
     <div id="lmsg" class="${msg ? '' : 'muted'}" style="min-height:20px">${esc(msg)}</div>
     <button class="btn primary" id="in">Войти</button><button class="btn" id="up">Зарегистрироваться</button><button class="btn" id="forgot">Забыли пароль?</button></div></div>`;
   const creds = () => [$('#em').value.trim(), $('#pw').value];
   const say = t => ($('#lmsg').textContent = t);
+  $('#show-pw').onclick = () => {
+    const visible = $('#pw').type === 'password';
+    $('#pw').type = visible ? 'text' : 'password';
+    $('#show-pw').textContent = visible ? 'Скрыть' : 'Показать';
+    $('#show-pw').setAttribute('aria-pressed', String(visible));
+  };
   $('#in').onclick = async () => { const [e, p] = creds(); if (!e || !p) return say('Введите email и пароль'); try { await api.signIn(e, p); await boot(); } catch (x) { say('Не удалось войти: ' + x.message); } };
   $('#up').onclick = async () => { const [e, p] = creds(); if (!e || p.length < 6) return say('Введите email и пароль не короче 6 символов'); try { const r = await api.signUp(e, p); if (r.needsConfirm) say('Проверьте почту и подтвердите адрес, затем войдите'); else await boot(); } catch (x) { say('Не удалось зарегистрироваться: ' + x.message); } };
   $('#forgot').onclick = async () => { const [email] = creds(); if (!email) return say('Введите email вашей учётной записи'); try { await api.resetPassword(email); say('Если учётная запись существует, на почту отправлено письмо для восстановления пароля.'); } catch (x) { say('Не удалось отправить письмо: ' + x.message); } };
