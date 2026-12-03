@@ -61,6 +61,27 @@ const addDay = d => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUT
 function dayList(a, b) { const out = []; for (let d = a; d <= b; d = addDay(d)) out.push(d); return out; }
 function nextMonthStart(k) { let [y, m] = k.split('-').map(Number); m++; if (m > 12) { m = 1; y++; } return `${y}-${String(m).padStart(2, '0')}-01`; }
 
+function ownerDetails(rows, cols) {
+  const groups = new Map();
+  for (const row of rows) {
+    const match = /^(Дивиденды|Возврат дивидендов|Вложения собственных средств|Возврат вложений|Выдача займа|Возврат займа) (Александр|Сергей|Роман|Андрей|Сергею|Сергеем)$/u.exec(row.label);
+    if (!match) continue;
+    const [, category, person] = match;
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push({ ...row, level: 3, label: /^Серге/.test(person) ? 'Сергей' : person });
+  }
+  const emitted = new Set();
+  return rows.flatMap(row => {
+    const category = [...groups.keys()].find(name => groups.get(name).some(detail => detail.vals === row.vals));
+    if (!category) return [row];
+    if (emitted.has(category)) return [];
+    emitted.add(category);
+    const details = groups.get(category);
+    const vals = rowVals(cols, c => details.reduce((total, detail) => total + detail.vals[c], 0));
+    return [{ type: 'group', level: 2, label: category, vals, total: sum(vals, cols) }, ...details];
+  });
+}
+
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
 export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months' }) {
   const months = monthList(from, to);
@@ -85,8 +106,8 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
     const tin = rowVals(cols, c => ri.reduce((s, r) => s + r.vals[c], 0)), tex = rowVals(cols, c => re.reduce((s, r) => s + r.vals[c], 0));
     const net = rowVals(cols, c => tin[c] - tex[c]); cols.forEach(c => flow[c] += net[c]);
     rows.push({ type: 'section', label: title });
-    rows.push({ type: 'group', label: 'Поступления', vals: tin, total: sum(tin, cols), level: 1 }, ...ri);
-    rows.push({ type: 'group', label: 'Платежи', vals: tex, total: sum(tex, cols), level: 1 }, ...re);
+    rows.push({ type: 'group', label: 'Поступления', vals: tin, total: sum(tin, cols), level: 1 }, ...ownerDetails(ri, cols));
+    rows.push({ type: 'group', label: 'Платежи', vals: tex, total: sum(tex, cols), level: 1 }, ...ownerDetails(re, cols));
     rows.push({ type: 'subtotal', label: 'Сальдо: ' + title.toLowerCase(), vals: net, total: sum(net, cols) });
   }
   rows.push({ type: 'total', label: 'Чистый денежный поток', vals: rowVals(cols, c => flow[c]), total: sum(flow, cols) });

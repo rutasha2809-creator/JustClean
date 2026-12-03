@@ -3,6 +3,8 @@ import { createApi } from './api.js';
 import { rowsFromScreen, downloadXlsx } from './xls.js';
 import { ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
 
+const recoveryLink = new URLSearchParams(location.search).get('recovery') === '1';
+const recoveryError = new URLSearchParams(location.hash.slice(1)).get('error');
 const api = window.__API__ || createApi();
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -76,6 +78,10 @@ const saveBranch = () => { try { localStorage.setItem('cl_branch', S.branch); } 
 /* ---------- старт и вход ---------- */
 async function boot() {
   const s = await api.session();
+  if (recoveryLink) {
+    if (recoveryError || !s) return renderLogin('Ссылка недействительна или срок её действия истёк. Запросите новую ссылку.');
+    return renderPasswordRecovery();
+  }
   if (!s) return renderLogin();
   S.user = s;
   S.role = await api.register();
@@ -89,12 +95,25 @@ function renderLogin(msg = '') {
     <label>Email<input id="em" type="email" autocomplete="username"></label>
     <label>Пароль<input id="pw" type="password" autocomplete="current-password"></label>
     <div id="lmsg" class="${msg ? '' : 'muted'}" style="min-height:20px">${esc(msg)}</div>
-    <button class="btn primary" id="in">Войти</button><button class="btn" id="up">Зарегистрироваться</button></div></div>`;
+    <button class="btn primary" id="in">Войти</button><button class="btn" id="up">Зарегистрироваться</button><button class="btn" id="forgot">Забыли пароль?</button></div></div>`;
   const creds = () => [$('#em').value.trim(), $('#pw').value];
   const say = t => ($('#lmsg').textContent = t);
   $('#in').onclick = async () => { const [e, p] = creds(); if (!e || !p) return say('Введите email и пароль'); try { await api.signIn(e, p); await boot(); } catch (x) { say('Не удалось войти: ' + x.message); } };
   $('#up').onclick = async () => { const [e, p] = creds(); if (!e || p.length < 6) return say('Введите email и пароль не короче 6 символов'); try { const r = await api.signUp(e, p); if (r.needsConfirm) say('Проверьте почту и подтвердите адрес, затем войдите'); else await boot(); } catch (x) { say('Не удалось зарегистрироваться: ' + x.message); } };
+  $('#forgot').onclick = async () => { const [email] = creds(); if (!email) return say('Введите email вашей учётной записи'); try { await api.resetPassword(email); say('Если учётная запись существует, на почту отправлено письмо для восстановления пароля.'); } catch (x) { say('Не удалось отправить письмо: ' + x.message); } };
   $('#pw').onkeydown = e => { if (e.key === 'Enter') $('#in').click(); };
+}
+function renderPasswordRecovery() {
+  $('#app').innerHTML = `<div class="login"><div class="card"><h2>Новый пароль</h2><label>Новый пароль<input id="new-pw" type="password" autocomplete="new-password"></label><label>Повторите пароль<input id="confirm-pw" type="password" autocomplete="new-password"></label><div id="lmsg" role="status"></div><button class="btn primary" id="save-pw">Сохранить пароль</button></div></div>`;
+  $('#save-pw').onclick = async () => {
+    const password = $('#new-pw').value;
+    const say = message => { $('#lmsg').textContent = message; };
+    if (password.length < 6) return say('Пароль должен содержать не менее 6 символов');
+    if (password !== $('#confirm-pw').value) return say('Пароли не совпадают');
+    $('#save-pw').disabled = true;
+    try { await api.changePassword(password); history.replaceState(null, '', location.pathname); location.reload(); }
+    catch (error) { say('Не удалось изменить пароль: ' + error.message); $('#save-pw').disabled = false; }
+  };
 }
 function renderPending() {
   $('#app').innerHTML = `<div class="login"><div class="card"><h3 style="margin:0">Доступ ещё не выдан</h3><div class="muted">${esc(S.user.email)}</div><button class="btn" id="out">Выйти</button></div></div>`;

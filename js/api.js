@@ -21,6 +21,13 @@ export function createApi() {
     },
     async session() { const { data } = await sb.auth.getSession(); return data.session ? { email: data.session.user.email, id: data.session.user.id } : null; },
     async signIn(email, password) { const { error } = await sb.auth.signInWithPassword({ email, password }); fail(error); },
+    async resetPassword(email) {
+      const redirectTo = new URL(window.location.pathname, window.location.origin);
+      redirectTo.searchParams.set('recovery', '1');
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirectTo.toString() });
+      fail(error);
+    },
+    async changePassword(password) { const { error } = await sb.auth.updateUser({ password }); fail(error); },
     async signUp(email, password) { const { data, error } = await sb.auth.signUp({ email, password }); fail(error); return { needsConfirm: !data.session }; },
     async signOut() { await sb.auth.signOut(); },
     async register() { const { data, error } = await sb.rpc('cl_register'); fail(error); return data; },
