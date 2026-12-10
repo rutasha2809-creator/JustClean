@@ -83,7 +83,7 @@ function ownerDetails(rows, cols) {
 }
 
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
-export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months' }) {
+export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', includeTransfers = false }) {
   const months = monthList(from, to);
   let cols, colOf, colLabels;
   if (mode === 'objects') {
@@ -98,7 +98,8 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
   const scoped = ops.filter(o => o.op_date && ym(o.op_date) >= from && ym(o.op_date) <= to && (mode === 'objects' || objectId == null || o.object_id === objectId));
   const m = sumMatrix(scoped, arts, 'cash', colOf, cols);
   const rows = []; const flow = {}; cols.forEach(c => flow[c] = 0);
-  for (const [sec, title] of DDS_SECTIONS) {
+  const sections = includeTransfers ? [...DDS_SECTIONS, ['internal', 'Перемещения между счетами']] : DDS_SECTIONS;
+  for (const [sec, title] of sections) {
     const inc = arts.filter(a => a.dds_section === sec && a.kind === 'income').sort((a, b) => a.sort - b.sort);
     const exp = arts.filter(a => a.dds_section === sec && a.kind === 'expense').sort((a, b) => a.sort - b.sort);
     const ri = artRows(inc, m, cols, 2), re = artRows(exp, m, cols, 2);

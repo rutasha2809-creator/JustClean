@@ -314,15 +314,35 @@ function repArgs() {
   const r = S.rep;
   return { ops: sOps(), arts: S.articles, objects: labeled(sObjects()), accounts: sAccounts(), from: r.from, to: r.to <= r.from ? r.from : r.to, objectId: r.object ? +r.object : null, mode: r.mode };
 }
+let ddsExcluded = new Set();
+try { ddsExcluded = new Set(JSON.parse(localStorage.getItem('cl_dds_excluded')) || []); } catch {}
 function viewDds() {
-  const rep = ddsReport(repArgs());
-  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${matrixTable(rep)}
+  const args = repArgs();
+  const choices = [
+    ...S.branches.filter(b => !S.branch || String(b.id) === S.branch).map(b => ['b' + b.id, 'Филиал · ' + b.name]),
+    ...args.accounts.map(a => ['a' + a.id, a.name + sfx(a)])
+  ];
+  args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && !ddsExcluded.has('a' + a.id));
+  const ids = new Set(args.accounts.map(a => a.id));
+  args.ops = args.ops.filter(o => ids.has(o.account_id) && !ddsExcluded.has('b' + o.branch_id));
+  const boxes = choices.map(([key, name]) => '<label><input type="checkbox" data-dds-key="' + key + '" ' + (ddsExcluded.has(key) ? '' : 'checked') + '> ' + esc(name) + '</label>').join(' ');
+  const filter = '<details><summary>Филиалы и счета в ДДС · исключено: ' + choices.filter(([k]) => ddsExcluded.has(k)).length + '</summary><div class="toolbar">' + boxes + '</div></details>';
+  const rep = ddsReport({ ...args, includeTransfers: true });
+  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${filter}${matrixTable(rep)}
   ${rep.balances ? `<div class="summary" style="margin-top:12px">${rep.balances.map(b => `<span>${esc(b.name)}: <b class="${b.value < 0 ? 'neg' : ''}">${fmt(b.value) === '-' ? '0' : fmt(b.value)}</b></span>`).join('')}</div>` : ''}</div>`;
 }
 function viewOpu() {
   return `<div class="card"><h3 style="margin-top:0">Отчёт о прибылях и убытках</h3>${repControls()}${matrixTable(opuReport(repArgs()))}</div>`;
 }
 function bindRep() {
+  document.querySelectorAll('[data-dds-key]').forEach(box => box.onchange = () => {
+    if (box.checked) ddsExcluded.delete(box.dataset.ddsKey);
+    else ddsExcluded.add(box.dataset.ddsKey);
+    try { localStorage.setItem('cl_dds_excluded', JSON.stringify([...ddsExcluded])); } catch {}
+    render();
+    const panel = document.querySelector('[data-dds-key]')?.closest('details');
+    if (panel) panel.open = true;
+  });
   const set = (id, k) => ($(id).onchange = () => { S.rep[k] = $(id).value; render(); });
   set('#r-from', 'from'); set('#r-to', 'to'); set('#r-mode', 'mode'); $('#r-obj') && set('#r-obj', 'object');
 }
