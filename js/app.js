@@ -321,14 +321,21 @@ try { includeMtsensk = localStorage.getItem('cl_dds_include_mtsensk') === 'true'
 function viewDds() {
   const args = repArgs();
   const mtsensk = new Set(args.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.id));
-  const toggle = mtsensk.size ? '<label class="toolbar"><input type="checkbox" data-mtsensk ' + (includeMtsensk ? 'checked' : '') + '> Включать счёт Мценска в ДДС</label>' : '';
+  const toggle = mtsensk.size ? '<label class="toolbar"><input type="checkbox" data-mtsensk ' + (includeMtsensk ? 'checked' : '') + '> Включать обороты Мценска в ДДС</label>' : '';
   const choices = [
     ...S.branches.filter(b => !S.branch || String(b.id) === S.branch).map(b => ['b' + b.id, 'Филиал · ' + b.name]),
     ...args.accounts.filter(a => !mtsensk.has(a.id)).map(a => ['a' + a.id, a.name + sfx(a)])
   ];
   args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && (mtsensk.has(a.id) ? includeMtsensk : !ddsExcluded.has('a' + a.id)));
   const ids = new Set(args.accounts.map(a => a.id));
-  args.ops = args.ops.filter(o => ids.has(o.account_id) && !ddsExcluded.has('b' + o.branch_id));
+  const mtsenskBranches = new Set(sAccounts().filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
+  const mtsenskObjects = new Set(S.objects.filter(o => mtsenskBranches.has(o.branch_id) && /мценск|^мираторг$/i.test(o.name)).map(o => o.id));
+  args.ops = args.ops.filter(o => {
+    if (!ids.has(o.account_id) || ddsExcluded.has('b' + o.branch_id)) return false;
+    if (includeMtsensk || !mtsenskBranches.has(o.branch_id)) return true;
+    if (mtsenskObjects.has(o.object_id)) return false;
+    return !/мцен/i.test(o.comment || '') || /сафмар/i.test(o.comment || '');
+  });
   const boxes = choices.map(([key, name]) => '<label><input type="checkbox" data-dds-key="' + key + '" ' + (ddsExcluded.has(key) ? '' : 'checked') + '> ' + esc(name) + '</label>').join(' ');
   const filter = '<details><summary>Филиалы и счета в ДДС · исключено: ' + choices.filter(([k]) => ddsExcluded.has(k)).length + '</summary><div class="toolbar">' + boxes + '</div></details>';
   const rep = ddsReport({ ...args, includeTransfers: true });
