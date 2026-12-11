@@ -83,7 +83,7 @@ function ownerDetails(rows, cols) {
 }
 
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
-export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', includeTransfers = false }) {
+export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', includeTransfers = false, balanceOps = ops }) {
   const months = monthList(from, to);
   let cols, colOf, colLabels;
   if (mode === 'objects') {
@@ -115,10 +115,14 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
   let balances = null;
   if (mode === 'months' && objectId == null) {
     const open = {}, close = {};
-    months.forEach(k => { open[k] = balanceAt(k + '-01', accounts, ops, arts); close[k] = balanceAt(nextMonthStart(k), accounts, ops, arts); });
+    months.forEach(k => { open[k] = balanceAt(k + '-01', accounts, balanceOps, arts); close[k] = balanceAt(nextMonthStart(k), accounts, balanceOps, arts); });
+    if (balanceOps.length !== ops.length) {
+      const excluded = rowVals(cols, k => close[k] - open[k] - flow[k]);
+      rows.push({ type: 'metric', label: 'Изменение остатков вне выбранных оборотов', vals: excluded, total: sum(excluded, cols) });
+    }
     rows.push({ type: 'metric', label: 'Остаток на начало', vals: open, total: open[months[0]] });
     rows.push({ type: 'metric', label: 'Остаток на конец', vals: close, total: close[months[months.length - 1]] });
-    balances = accounts.filter(a => a.active).map(a => ({ name: a.name, value: balanceAt(nextMonthStart(months[months.length - 1]), accounts, ops, arts, a.id) }));
+    balances = accounts.filter(a => a.active).map(a => ({ name: a.name, value: balanceAt(nextMonthStart(months[months.length - 1]), accounts, balanceOps, arts, a.id) }));
   }
   return { cols, colLabels, rows, balances };
 }

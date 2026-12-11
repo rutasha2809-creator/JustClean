@@ -330,7 +330,8 @@ function viewDds() {
   const ids = new Set(args.accounts.map(a => a.id));
   const mtsenskBranches = new Set(sAccounts().filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
   const mtsenskObjects = new Set(S.objects.filter(o => mtsenskBranches.has(o.branch_id) && /мценск|^мираторг$/i.test(o.name)).map(o => o.id));
-  args.ops = args.ops.filter(o => {
+  args.balanceOps = args.ops.filter(o => ids.has(o.account_id) && !ddsExcluded.has('b' + o.branch_id));
+  args.ops = args.balanceOps.filter(o => {
     if (!ids.has(o.account_id) || ddsExcluded.has('b' + o.branch_id)) return false;
     if (includeMtsensk || !mtsenskBranches.has(o.branch_id)) return true;
     if (mtsenskObjects.has(o.object_id)) return false;
