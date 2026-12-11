@@ -316,25 +316,34 @@ function repArgs() {
 }
 let ddsExcluded = new Set();
 try { ddsExcluded = new Set(JSON.parse(localStorage.getItem('cl_dds_excluded')) || []); } catch {}
+let includeMtsensk = false;
+try { includeMtsensk = localStorage.getItem('cl_dds_include_mtsensk') === 'true'; } catch {}
 function viewDds() {
   const args = repArgs();
+  const mtsensk = new Set(args.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.id));
+  const toggle = mtsensk.size ? '<label class="toolbar"><input type="checkbox" data-mtsensk ' + (includeMtsensk ? 'checked' : '') + '> Включать счёт Мценска в ДДС</label>' : '';
   const choices = [
     ...S.branches.filter(b => !S.branch || String(b.id) === S.branch).map(b => ['b' + b.id, 'Филиал · ' + b.name]),
-    ...args.accounts.map(a => ['a' + a.id, a.name + sfx(a)])
+    ...args.accounts.filter(a => !mtsensk.has(a.id)).map(a => ['a' + a.id, a.name + sfx(a)])
   ];
-  args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && !ddsExcluded.has('a' + a.id));
+  args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && (mtsensk.has(a.id) ? includeMtsensk : !ddsExcluded.has('a' + a.id)));
   const ids = new Set(args.accounts.map(a => a.id));
   args.ops = args.ops.filter(o => ids.has(o.account_id) && !ddsExcluded.has('b' + o.branch_id));
   const boxes = choices.map(([key, name]) => '<label><input type="checkbox" data-dds-key="' + key + '" ' + (ddsExcluded.has(key) ? '' : 'checked') + '> ' + esc(name) + '</label>').join(' ');
   const filter = '<details><summary>Филиалы и счета в ДДС · исключено: ' + choices.filter(([k]) => ddsExcluded.has(k)).length + '</summary><div class="toolbar">' + boxes + '</div></details>';
   const rep = ddsReport({ ...args, includeTransfers: true });
-  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${filter}${matrixTable(rep)}
+  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${toggle}${filter}${matrixTable(rep)}${toggle}
   ${rep.balances ? `<div class="summary" style="margin-top:12px">${rep.balances.map(b => `<span>${esc(b.name)}: <b class="${b.value < 0 ? 'neg' : ''}">${fmt(b.value) === '-' ? '0' : fmt(b.value)}</b></span>`).join('')}</div>` : ''}</div>`;
 }
 function viewOpu() {
   return `<div class="card"><h3 style="margin-top:0">Отчёт о прибылях и убытках</h3>${repControls()}${matrixTable(opuReport(repArgs()))}</div>`;
 }
 function bindRep() {
+  document.querySelectorAll('[data-mtsensk]').forEach(box => box.onchange = () => {
+    includeMtsensk = box.checked;
+    try { localStorage.setItem('cl_dds_include_mtsensk', String(includeMtsensk)); } catch {}
+    render();
+  });
   document.querySelectorAll('[data-dds-key]').forEach(box => box.onchange = () => {
     if (box.checked) ddsExcluded.delete(box.dataset.ddsKey);
     else ddsExcluded.add(box.dataset.ddsKey);
