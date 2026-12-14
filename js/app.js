@@ -346,6 +346,27 @@ function reportOps(args, selected = args.ops) {
 function businessOps() {
   return reportOps({ops: S.ops, arts: S.articles});
 }
+function reportCheckpoint(accounts, selected, ops) {
+  const date = '2026-09-01';
+  const byAccount = new Map();
+  const branches = new Set(S.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.branch_id));
+  for (const account of accounts.filter(a => branches.has(a.branch_id))) {
+    const actual = balanceAt(date, [account], selected, S.articles);
+    const calculated = balanceAt(date, [account], ops, S.articles);
+    byAccount.set(account.id, r2(actual - calculated));
+  }
+  return {date, byAccount, total:r2([...byAccount.values()].reduce((sum,n) => sum+n,0))};
+}
+
+function gapTable(gaps) {
+  if (!gaps.length) return '';
+  const rows = gaps.map(g => {
+    const period = fmtDate(g.start) + (g.end === g.start ? '' : ' — ' + fmtDate(g.end));
+    return `<tr><td>${period}</td><td>${g.planned ? 'По плану' : 'По учёту'}</td><td>${fmtDate(g.peak)}</td><td class="num neg">${fmt(g.amount)} ₽</td></tr>`;
+  });
+  return `<h3>Кассовые разрывы на конец дня</h3><div class="tablewrap"><table><thead><tr><th>Период нехватки денег</th><th>Источник</th><th>Самая большая нехватка</th><th>Сколько нужно покрыть</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+
 function viewDds() {
   const args = repArgs();
   const mtsensk = new Set(args.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.id));
@@ -356,7 +377,7 @@ function viewDds() {
   ];
   args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && (mtsensk.has(a.id) ? includeMtsensk : !ddsExcluded.has('a' + a.id)));
   const ids = new Set(args.accounts.map(a => a.id));
-  const mtsenskBranches = new Set(sAccounts().filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
+
 
   const selected = args.ops.filter(o => ids.has(o.account_id));
   const articles = new Map(args.arts.map(a => [a.id, a]));
@@ -370,15 +391,8 @@ function viewDds() {
       fmt(signed(o, articles.get(o.article_id))) + ' ₽ · ' + (o.comment || '')) + '</li>';
   });
   if (!includeMtsensk && args.mode === 'months' && args.objectId == null) {
-    const date = '2026-09-01';
-    const byAccount = new Map();
-    for (const account of args.accounts.filter(a => mtsenskBranches.has(a.branch_id))) {
-      const actual = balanceAt(date, [account], selected, args.arts);
-      const calculated = balanceAt(date, [account], args.ops, args.arts);
-      byAccount.set(account.id, r2(actual - calculated));
-    }
-    const total = r2([...byAccount.values()].reduce((sum, n) => sum + n, 0));
-    args.checkpoint = {date, byAccount, total};
+    args.checkpoint = reportCheckpoint(args.accounts, selected, args.ops);
+    const total = args.checkpoint.total;
     if (total && args.from <= '2026-09' && args.to >= '2026-08') {
       details.push('<li>01.09.2026 · Переход на сверенные начальные остатки · ' + fmt(total) +
         ' ₽ к историческому расчёту без Мценска. Только в отчёте.</li>');
@@ -389,7 +403,7 @@ function viewDds() {
   const boxes = choices.map(([key, name]) => '<label><input type="checkbox" data-dds-key="' + key + '" ' + (ddsExcluded.has(key) ? '' : 'checked') + '> ' + esc(name) + '</label>').join(' ');
   const filter = '<details><summary>Филиалы и счета в ДДС · исключено: ' + choices.filter(([k]) => ddsExcluded.has(k)).length + '</summary><div class="toolbar">' + boxes + '</div></details>';
   const rep = ddsReport(args);
-  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${toggle}${filter}${matrixTable(rep)}${audit}
+  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${toggle}${filter}${gapTable(rep.gaps)}${matrixTable(rep)}${audit}
   ${rep.balances ? `<div class="summary" style="margin-top:12px">${rep.balances.map(b => `<span>${esc(b.name)}: <b class="${b.value < 0 ? 'neg' : ''}">${fmt(b.value) === '-' ? '0' : fmt(b.value)}</b></span>`).join('')}</div>` : ''}</div>`;
 }
 function viewOpu() {
@@ -486,14 +500,14 @@ function viewOwn() {
     const allocated = cols.map(() => 0);
     const full = r2(owners.reduce((n,w) => n + Number(w.share),0)) === 100;
     owners.forEach((w,index) => {
-      section(w.name + ' · доля ' + fmt(Number(w.share)) + '%');
+      section(w.name + ' · расходы из личных средств · доля ' + fmt(Number(w.share)) + '%');
       const amounts = id => cols.map(m => id ? sumOps(ops,id,m,m) : 0);
       const refunds = label => cols.map(m => retSum(ops,label + ' ' + w.name,m,m));
       const investments = amounts(w.contribution_article_id);
       const returned = refunds('Возврат вложений');
       add('Вложено личных средств',investments);
-      add('Возмещено собственнику',returned);
-      add('Вложения за вычетом возмещений',investments.map((x,i) => r2(x-returned[i])),'subtotal');
+      add('Компенсировано расходов',returned);
+      add('Оплачено из своих за вычетом компенсаций',investments.map((x,i) => r2(x-returned[i])),'subtotal');
       const shares = results.map((r,i) => {
         const value = full && index === owners.length-1 ? r2(r.profit-allocated[i]) : r2(r.profit*Number(w.share)/100);
         allocated[i] += value;
@@ -501,6 +515,7 @@ function viewOwn() {
       });
       const dividends = amounts(w.dividend_article_id);
       const back = refunds('Возврат дивидендов');
+      section(w.name + ' · дивиденды');
       add('Расчётная доля прибыли',shares);
       add('Получено дивидендов',dividends);
       if (back.some(Boolean)) add('Возвращено дивидендов',back);
@@ -552,11 +567,14 @@ function calDefaults() {
 function viewCal() {
   const c = S.cal, today = todayStr(), days = c.view === 'days';
   const from = days ? c.month : c.from, to = days ? c.month : (c.to < c.from ? c.from : c.to);
-  const d = payCalendar({ ops: businessOps().filter(inBr), planned: reportOps({ops:sPlanned(), arts:S.articles}), arts: S.articles, objects: labeled(sObjects()), accounts: sAccounts(), from, to, today, objectId: c.object ? +c.object : null, view: days ? 'days' : 'months' });
+  const accounts = sAccounts().filter(a => includeMtsensk || !/мценск/i.test(a.name));
+  const ops = businessOps().filter(inBr);
+  const checkpoint = includeMtsensk ? null : reportCheckpoint(accounts.filter(a => a.in_calendar !== false), sOps(), ops);
+  const d = payCalendar({ ops, checkpoint, planned: reportOps({ops:sPlanned(), arts:S.articles}), arts: S.articles, objects: labeled(sObjects()), accounts, from, to, today, objectId: c.object ? +c.object : null, view: days ? 'days' : 'months' });
   d.colLabels = d.cols.map((k, i) => (days ? d.colLabels[i] : monthLabel(k)) + ' ' + d.status[k]);
   d.colClass = Object.fromEntries(d.cols.map(k => [k, d.status[k] === 'план' ? 'plancol' : d.status[k] === 'факт' ? '' : 'nowcol']));
   const sumB = v => (fmt(v) === '-' ? '0' : fmt(v));
-  const summary = d.withBalance ? `<div class="summary"><span>Остаток на сегодня: <b class="${d.todayBalance < 0 ? 'neg' : ''}">${sumB(d.todayBalance)}</b></span><span>Остаток на конец периода (с учётом плана): <b class="${d.closing < 0 ? 'neg' : ''}">${sumB(d.closing)}</b></span>${d.minPlan ? `<span>Минимальный остаток по плану: <b class="${d.minPlan.balance < 0 ? 'neg' : ''}">${sumB(d.minPlan.balance)}</b> на ${fmtDate(d.minPlan.date)}</span>` : ''}${d.skipped.length ? `<span class="muted">Не учтены счета: ${esc(d.skipped.map(a => a.name).join(', '))}</span>` : ''}</div>`
+  const summary = d.withBalance ? `<div class="summary"><span>Остаток на сегодня: <b class="${d.todayBalance < 0 ? 'neg' : ''}">${sumB(d.todayBalance)}</b></span><span>Остаток на конец периода (с учётом плана): <b class="${d.closing < 0 ? 'neg' : ''}">${sumB(d.closing)}</b></span>${d.skipped.length ? `<span class="muted">Не учтены счета: ${esc(d.skipped.map(a => a.name).join(', '))}</span>` : ''}</div>`
     : '<div class="summary"><span class="muted">Выбран один объект: показаны только его поступления и платежи, остатки по счетам не считаются</span></div>';
   const objs = sObjects().filter(o => o.active || d.items.some(i => i.object_id === o.id));
   const period = days ? `<label>Месяц<input type="month" id="c-month" value="${c.month}"></label>` : `<label>С<input type="month" id="c-from" value="${c.from}"></label><label>По<input type="month" id="c-to" value="${c.to}"></label>`;
@@ -565,11 +583,14 @@ function viewCal() {
     <label>Объект<select id="c-obj"><option value="">Все объекты</option>${labeled(objs).map(o => `<option value="${o.id}" ${String(o.id) === String(c.object) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>
     <span class="spacer"></span>${isEditor() ? '<button class="btn primary" id="add-plan">Добавить платёж</button>' : ''}</div>`;
   const plans = d.items.filter(i => i.kind === 'plan');
+  const notice = !d.withBalance || to < ym(today) ? '' : plans.some(i => i.sign < 0)
+    ? (d.gaps.some(g => g.planned) ? '' : '<p>По внесённым платежам нехватки денег на конец дня нет.</p>')
+    : '<p class="muted">Нет плановых расходов за выбранный период. Для прогноза добавьте предстоящие платежи.</p>';
   const planList = !days ? '' : `<h3>Плановые платежи за ${esc(monthLabel(c.month))}</h3>${plans.length ? `<div class="tablewrap"><table><thead><tr><th>Дата</th><th>Статья</th><th>Объект</th><th>Счёт</th><th>Комментарий</th><th class="num">Сумма</th><th></th></tr></thead><tbody>
     ${plans.map(i => `<tr class="planrow ${i.overdue ? 'overdue' : ''}"><td>${fmtDate(i.date)}${i.overdue ? ` <span class="badge warn">просрочено с ${fmtDate(i.plan_date_orig)}</span>` : ''}${i.recurrence === 'monthly' ? ' <span class="badge">ежемесячно</span>' : ''}</td>
     <td>${esc(artName(i.article_id))}</td><td>${esc(objName(i.object_id))}</td><td>${i.account_id ? esc(accName(i.account_id)) : ''}</td><td>${esc(i.comment)}</td><td class="num ${i.sign < 0 ? 'neg' : 'pos'}">${fmt(i.sign * i.amount)}</td>
     <td>${isEditor() ? `<button class="link" data-paid="${i.plan_id}|${i.plan_date_orig || i.date}|${i.date}">Оплачено</button><button class="link" data-pedit="${i.plan_id}">Изменить</button><button class="link danger" data-pdel="${i.plan_id}">Удалить</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Плановых платежей в этом месяце нет</p>'}`;
-  return `<div class="card"><h3 style="margin-top:0">Платёжный календарь</h3>${toolbar}${summary}${matrixTable(d)}${planList}</div>`;
+  return `<div class="card"><h3 style="margin-top:0">Платёжный календарь</h3>${toolbar}${summary}${gapTable(d.gaps)}${notice}${matrixTable(d)}${planList}</div>`;
 }
 function bindCal() {
   [['from', 'c-from'], ['to', 'c-to'], ['month', 'c-month'], ['view', 'c-view'], ['object', 'c-obj']].forEach(([k, id]) => $('#' + id) && ($('#' + id).onchange = () => { S.cal[k] = $('#' + id).value; render(); }));

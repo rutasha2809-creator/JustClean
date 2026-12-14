@@ -4,7 +4,7 @@ export const MONTHS_RU = ['январь','февраль','март','апрел
 export const OPU_ORDER = ['Выручка', 'Прямые расходы', '#Маржинальная прибыль', 'Административные', 'Коммерческие', 'Агентские', '#Операционная прибыль', 'Прочие доходы и расходы', 'Налоги', '#Чистая прибыль'];
 // Старое название группы до разделения: считаем коммерческими (кроме агентских статей)
 export const opuGroup = a => (a.opu_group === 'Коммерческие и агентские' ? (/агентск/i.test(a.name) ? 'Агентские' : 'Коммерческие') : a.opu_group);
-export const DDS_SECTIONS = [['operating','Операционная деятельность'], ['investing','Инвестиционная деятельность'], ['financing','Займы и кредиты'], ['owners','Расчёты с собственниками'], ['transit','Транзитные операции']];
+export const DDS_SECTIONS = [['operating','Операционная деятельность'], ['investing','Инвестиционная деятельность'], ['financing','Займы и кредиты'], ['reimburse','Личные средства на расходы бизнеса'], ['dividends','Распределение прибыли · дивиденды'], ['transit','Транзитные операции']];
 
 export const r2 = x => Math.round((x + Number.EPSILON) * 100) / 100;
 export const ym = d => (d ? String(d).slice(0, 7) : null);
@@ -85,7 +85,8 @@ function ownerDetails(rows, cols) {
 function cashSection(a) {
   if (a.dds_section !== 'financing') return a.dds_section;
   if (/транзит|вне учёта/i.test(a.name)) return 'transit';
-  if (/дивиденд|вложени/i.test(a.name)) return 'owners';
+  if (/дивиденд/i.test(a.name)) return 'dividends';
+  if (/вложени|возмещени/i.test(a.name)) return 'reimburse';
   return 'financing';
 }
 
@@ -108,6 +109,30 @@ export function companyCash(ops, arts) {
 }
 
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
+function cashGaps(start, end, today, bal) {
+  // Считаем на конец каждого дня, включая дни между платежами.
+  const gaps = [];
+
+    let current = null;
+    for (const date of dayList(start, end)) {
+      const shortage = -bal(addDay(date));
+      if (shortage <= 0) {
+        current = null;
+        continue;
+      }
+      if (!current || date === today) {
+        current = {start:date, end:date, peak:date, amount:shortage, planned:date >= today};
+        gaps.push(current);
+      }
+      current.end = date;
+      if (shortage > current.amount) {
+        current.amount = shortage;
+        current.peak = date;
+      }
+    }
+  return gaps;
+}
+
 export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', checkpoint = null }) {
   const months = monthList(from, to);
   let cols, colOf, colLabels;
@@ -123,21 +148,24 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
   const scoped = ops.filter(o => o.op_date && ym(o.op_date) >= from && ym(o.op_date) <= to && (mode === 'objects' || objectId == null || o.object_id === objectId));
   const cash = companyCash(scoped, arts);
   const m = sumMatrix(cash, arts, 'cash', colOf, cols);
-  const rows = []; const flow = {}; cols.forEach(c => flow[c] = 0);
+  const rows = [];
   for (const [sec, title] of DDS_SECTIONS) {
     const inc = arts.filter(a => cashSection(a) === sec && a.kind === 'income').sort((a, b) => a.sort - b.sort);
     const exp = arts.filter(a => cashSection(a) === sec && a.kind === 'expense').sort((a, b) => a.sort - b.sort);
     const ri = artRows(inc, m, cols, 2), re = artRows(exp, m, cols, 2);
     if (!ri.length && !re.length) continue;
     const tin = rowVals(cols, c => ri.reduce((s, r) => s + r.vals[c], 0)), tex = rowVals(cols, c => re.reduce((s, r) => s + r.vals[c], 0));
-    const net = rowVals(cols, c => tin[c] - tex[c]); cols.forEach(c => flow[c] += net[c]);
+
     rows.push({ type: 'section', label: title });
     rows.push({ type: 'group', label: 'Поступления', vals: tin, total: sum(tin, cols), level: 1 }, ...ownerDetails(ri, cols));
     rows.push({ type: 'group', label: 'Платежи', vals: tex, total: sum(tex, cols), level: 1 }, ...ownerDetails(re, cols));
-    rows.push({ type: 'subtotal', label: 'Сальдо: ' + title.toLowerCase(), vals: net, total: sum(net, cols) });
+    if (sec === 'operating') {
+      const net = rowVals(cols, c => tin[c] - tex[c]);
+      rows.push({ type: 'subtotal', label: 'Денежный результат работы бизнеса', vals: net, total: sum(net, cols) });
+    }
   }
-  rows.push({ type: 'total', label: 'Чистый денежный поток', vals: rowVals(cols, c => flow[c]), total: sum(flow, cols) });
   let balances = null;
+  let gaps = [];
   if (mode === 'months' && objectId == null) {
     const open = {}, close = {};
     // Сверенные остатки на границе периода заменяют накопленный расчёт за старые месяцы.
@@ -147,6 +175,7 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
       const delta = id == null ? checkpoint.total : checkpoint.byAccount.get(id) || 0;
       return r2(value + delta);
     };
+    gaps = cashGaps(from + '-01', monthEnd(to), '9999-12-31', balance);
     months.forEach(k => {
       open[k] = balance(k + '-01');
       close[k] = balance(nextMonthStart(k));
@@ -155,7 +184,7 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
     rows.push({ type: 'metric', label: 'Остаток на конец', vals: close, total: close[months[months.length - 1]] });
     balances = accounts.filter(a => a.active).map(a => ({ name: a.name, value: balance(nextMonthStart(months[months.length - 1]), a.id) }));
   }
-  return { cols, colLabels, rows, balances };
+  return { cols, colLabels, rows, balances, gaps };
 }
 
 // Отчёт ОПУ (по начислению). mode: 'months' | 'objects'
@@ -253,7 +282,7 @@ export function forecast(startBalance, occurrences, arts) {
 export function planOccurrences(planned, toDate, today) {
   return expandPlanned(planned, '0001-01-01', toDate).map(o => (o.date < today ? { ...o, overdue: true, plan_date_orig: o.date, date: today } : o));
 }
-export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts, from, to, today, objectId = null, view = 'months' }) {
+export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts, from, to, today, objectId = null, view = 'months', checkpoint = null }) {
   // счета с отметкой «не учитывать в платёжном календаре» исключаются вместе с их операциями и платежами
   const accounts = allAccounts.filter(a => a.in_calendar !== false), skip = new Set(allAccounts.filter(a => a.in_calendar === false).map(a => a.id));
   ops = ops.filter(o => !skip.has(o.account_id)); planned = planned.filter(p => !skip.has(p.account_id));
@@ -264,7 +293,8 @@ export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts
   const rep = ddsReport({ ops: [...ops, ...pseudo], arts, objects, accounts, from, to, objectId, mode: view === 'days' ? 'days' : 'months' });
   rep.rows = rep.rows.filter(r => r.type !== 'metric');
   const planNet = d => plan.reduce((s, p) => s + (p.date < d ? signed(p, am.get(p.article_id)) : 0), 0);
-  const bal = d => r2(balanceAt(d, accounts, ops, arts) + planNet(d));
+  const actual = d => r2(balanceAt(d, accounts, ops, arts) + (checkpoint && d >= checkpoint.date ? checkpoint.total : 0));
+  const bal = d => r2(actual(d) + planNet(d));
   const cols = rep.cols, isDays = view === 'days';
   const first = k => (isDays ? k : k + '-01'), next = k => (isDays ? addDay(k) : nextMonthStart(k)), last = k => (isDays ? k : monthEnd(k));
   rep.status = Object.fromEntries(cols.map(k => [k, last(k) < today ? 'факт' : first(k) > today ? 'план' : 'факт + план']));
@@ -274,6 +304,7 @@ export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts
     rep.rows.push({ type: 'metric', label: 'Остаток на начало', vals: open, total: open[cols[0]] });
     rep.rows.push({ type: 'metric', label: 'Остаток на конец', vals: close, total: close[cols[cols.length - 1]] });
   }
+  const gaps = objectId == null ? cashGaps(start, end, today, bal) : [];
   // список по дням
   const items = [];
   for (const o of ops) {
@@ -292,7 +323,7 @@ export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts
   for (const it of items) { it.sign = am.get(it.article_id).kind === 'income' ? 1 : -1; run = r2(run + it.sign * it.amount); it.balance = run; }
   const planned_ = items.filter(i => i.kind === 'plan');
   const minPlan = planned_.length ? planned_.reduce((m, i) => (i.balance < m.balance ? i : m)) : null;
-  return { ...rep, items, opening, closing: objectId == null ? bal(nextMonthStart(to)) : run, todayBalance: r2(balanceAt(addDay(today), accounts, ops, arts)), minPlan, withBalance: objectId == null, skipped: allAccounts.filter(a => skip.has(a.id)) };
+  return { ...rep, items, opening, closing: objectId == null ? bal(nextMonthStart(to)) : run, todayBalance: actual(addDay(today)), gaps, minPlan, withBalance: objectId == null, skipped: allAccounts.filter(a => skip.has(a.id)) };
 }
 
 // Контроль данных: что может исказить отчёты

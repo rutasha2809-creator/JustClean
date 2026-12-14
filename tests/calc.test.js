@@ -38,8 +38,8 @@ test('ДДС по месяцам: оплаты по дате, начислени
   assert.equal(row(r, 'Аренда').total, 100);
   assert.equal(row(r, 'Дивиденды').total, 50);
   assert.ok(!r.rows.some(x => x.label.startsWith('Перем')));
-  assert.equal(row(r, 'Чистый денежный поток').vals['2026-01'], 1600 - 400 - 100 - 50);
-  assert.equal(row(r, 'Чистый денежный поток').total, 1800 - 400 - 100 - 50);
+  assert.equal(row(r, 'Денежный результат работы бизнеса').vals['2026-01'], 1600 - 400 - 100);
+  assert.ok(!r.rows.some(x => /Чистый денежный поток|Сальдо:/.test(x.label)));
 });
 
 test('ДДС остатки: начало, конец, по счетам; перемещения не меняют итог', () => {
@@ -224,4 +224,15 @@ test('платёжный календарь по дням: те же строк�
   assert.equal(row('Выручка').vals['2026-11-20'], 50); assert.equal(row('ЗП').vals['2026-11-03'], 30);
   assert.equal(row('Остаток на начало').vals['2026-11-03'], 100); assert.equal(row('Остаток на конец').vals['2026-11-03'], 70);
   assert.equal(row('Остаток на конец').vals['2026-11-30'], 120); assert.equal(row('Остаток на конец').total, 120);
+});
+
+test('Календарь показывает разрыв внутри месяца и день максимальной нехватки', () => {
+  const planned = [
+    {plan_date:'2026-01-05', article_id:2, amount:1700},
+    {plan_date:'2026-01-06', article_id:3, amount:100},
+    {plan_date:'2026-01-08', article_id:1, amount:500}
+  ];
+  const result = payCalendar({...base, ops:[], planned, today:'2026-01-01'});
+  assert.deepEqual(result.gaps, [{start:'2026-01-05', end:'2026-01-07', peak:'2026-01-06', amount:300, planned:true}]);
+  assert.equal(result.closing,200);
 });
