@@ -83,7 +83,7 @@ function ownerDetails(rows, cols) {
 }
 
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
-export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', includeTransfers = false, balanceOps = ops }) {
+export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', checkpoint = null }) {
   const months = monthList(from, to);
   let cols, colOf, colLabels;
   if (mode === 'objects') {
@@ -98,8 +98,7 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
   const scoped = ops.filter(o => o.op_date && ym(o.op_date) >= from && ym(o.op_date) <= to && (mode === 'objects' || objectId == null || o.object_id === objectId));
   const m = sumMatrix(scoped, arts, 'cash', colOf, cols);
   const rows = []; const flow = {}; cols.forEach(c => flow[c] = 0);
-  const sections = includeTransfers ? [...DDS_SECTIONS, ['internal', 'Перемещения между счетами']] : DDS_SECTIONS;
-  for (const [sec, title] of sections) {
+  for (const [sec, title] of DDS_SECTIONS) {
     const inc = arts.filter(a => a.dds_section === sec && a.kind === 'income').sort((a, b) => a.sort - b.sort);
     const exp = arts.filter(a => a.dds_section === sec && a.kind === 'expense').sort((a, b) => a.sort - b.sort);
     const ri = artRows(inc, m, cols, 2), re = artRows(exp, m, cols, 2);
@@ -115,14 +114,20 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
   let balances = null;
   if (mode === 'months' && objectId == null) {
     const open = {}, close = {};
-    months.forEach(k => { open[k] = balanceAt(k + '-01', accounts, balanceOps, arts); close[k] = balanceAt(nextMonthStart(k), accounts, balanceOps, arts); });
-    if (balanceOps.length !== ops.length) {
-      const excluded = rowVals(cols, k => close[k] - open[k] - flow[k]);
-      rows.push({ type: 'metric', label: 'Изменение остатков вне выбранных оборотов', vals: excluded, total: sum(excluded, cols) });
-    }
+    // Сверенные остатки на границе периода заменяют накопленный расчёт за старые месяцы.
+    const balance = (date, id = null) => {
+      const value = balanceAt(date, accounts, ops, arts, id);
+      if (!checkpoint || date < checkpoint.date) return value;
+      const delta = id == null ? checkpoint.total : checkpoint.byAccount.get(id) || 0;
+      return r2(value + delta);
+    };
+    months.forEach(k => {
+      open[k] = balance(k + '-01');
+      close[k] = balance(nextMonthStart(k));
+    });
     rows.push({ type: 'metric', label: 'Остаток на начало', vals: open, total: open[months[0]] });
     rows.push({ type: 'metric', label: 'Остаток на конец', vals: close, total: close[months[months.length - 1]] });
-    balances = accounts.filter(a => a.active).map(a => ({ name: a.name, value: balanceAt(nextMonthStart(months[months.length - 1]), accounts, balanceOps, arts, a.id) }));
+    balances = accounts.filter(a => a.active).map(a => ({ name: a.name, value: balance(nextMonthStart(months[months.length - 1]), a.id) }));
   }
   return { cols, colLabels, rows, balances };
 }
@@ -277,8 +282,10 @@ export function checks(ops, arts) {
 }
 
 // Проверка баланса перемещений между счетами: приходы и расходы по перемещениям должны совпадать
+export const isAdjustment = a => a?.dds_section === 'internal' && /^Корректировка/i.test(a.name);
+
 export function internalImbalance(ops, arts) {
   const am = artMap(arts); let d = 0;
-  for (const o of ops) { const a = am.get(o.article_id); if (a?.dds_section === 'internal' && o.op_date) d += signed(o, a); }
+  for (const o of ops) { const a = am.get(o.article_id); if (a?.dds_section === 'internal' && !isAdjustment(a) && o.op_date) d += signed(o, a); }
   return r2(d);
 }

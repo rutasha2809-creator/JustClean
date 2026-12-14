@@ -1,7 +1,7 @@
 import { readStatement } from './statement.js';
 import { createApi } from './api.js';
 import { rowsFromScreen, downloadXlsx } from './xls.js';
-import { ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
+import { isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
 
 const recoveryLink = new URLSearchParams(location.search).get('recovery') === '1';
 const recoveryError = new URLSearchParams(location.hash.slice(1)).get('error');
@@ -330,17 +330,46 @@ function viewDds() {
   const ids = new Set(args.accounts.map(a => a.id));
   const mtsenskBranches = new Set(sAccounts().filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
   const mtsenskObjects = new Set(S.objects.filter(o => mtsenskBranches.has(o.branch_id) && /мценск|^мираторг$/i.test(o.name)).map(o => o.id));
-  args.balanceOps = args.ops.filter(o => ids.has(o.account_id) && !ddsExcluded.has('b' + o.branch_id));
-  args.ops = args.balanceOps.filter(o => {
-    if (!ids.has(o.account_id) || ddsExcluded.has('b' + o.branch_id)) return false;
+  const selected = args.ops.filter(o => ids.has(o.account_id));
+  const articles = new Map(args.arts.map(a => [a.id, a]));
+  const excludedTransfers = new Set(args.ops
+    .filter(o => mtsensk.has(o.account_id) && articles.get(o.article_id)?.dds_section === 'internal')
+    .map(o => [o.branch_id, o.op_date, o.amount].join('/')));
+  args.ops = selected.filter(o => {
     if (includeMtsensk || !mtsenskBranches.has(o.branch_id)) return true;
-    if (mtsenskObjects.has(o.object_id)) return false;
-    return !/мцен/i.test(o.comment || '') || /сафмар/i.test(o.comment || '');
+    if (mtsenskObjects.has(o.object_id) || /мцен/i.test(o.comment || '')) return false;
+    const key = [o.branch_id, o.op_date, o.amount].join('/');
+    return !(excludedTransfers.has(key) && /третьего юрлица|средств.*АБК/i.test(o.comment || ''));
   });
+  const adjustments = args.ops.filter(o => isAdjustment(articles.get(o.article_id)) && o.op_date &&
+    ym(o.op_date) >= args.from && ym(o.op_date) <= args.to &&
+    (args.mode === 'objects' || args.objectId == null || o.object_id === args.objectId));
+  const details = adjustments.sort((a,b) => a.op_date.localeCompare(b.op_date)).map(o => {
+    const account = args.accounts.find(a => a.id === o.account_id);
+    return '<li>' + esc(o.op_date.split('-').reverse().join('.') + ' · ' + account.name + ' · ' +
+      fmt(signed(o, articles.get(o.article_id))) + ' ₽ · ' + (o.comment || '')) + '</li>';
+  });
+  if (!includeMtsensk && args.mode === 'months' && args.objectId == null) {
+    const date = '2026-09-01';
+    const byAccount = new Map();
+    for (const account of args.accounts.filter(a => mtsenskBranches.has(a.branch_id))) {
+      const actual = balanceAt(date, [account], selected, args.arts);
+      const calculated = balanceAt(date, [account], args.ops, args.arts);
+      byAccount.set(account.id, r2(actual - calculated));
+    }
+    const total = r2([...byAccount.values()].reduce((sum, n) => sum + n, 0));
+    args.checkpoint = {date, byAccount, total};
+    if (total && args.from <= '2026-09' && args.to >= '2026-08') {
+      details.push('<li>01.09.2026 · Переход на сверенные начальные остатки · ' + fmt(total) +
+        ' ₽ к историческому расчёту без Мценска. Только в отчёте.</li>');
+    }
+  }
+  const audit = '<details><summary>Корректировки остатков · ручных записей (' + adjustments.length +
+    ')</summary>' + (details.length ? '<ul>' + details.join('') + '</ul>' : '<p>Корректировок нет.</p>') + '</details>';
   const boxes = choices.map(([key, name]) => '<label><input type="checkbox" data-dds-key="' + key + '" ' + (ddsExcluded.has(key) ? '' : 'checked') + '> ' + esc(name) + '</label>').join(' ');
   const filter = '<details><summary>Филиалы и счета в ДДС · исключено: ' + choices.filter(([k]) => ddsExcluded.has(k)).length + '</summary><div class="toolbar">' + boxes + '</div></details>';
-  const rep = ddsReport({ ...args, includeTransfers: true });
-  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${toggle}${filter}${matrixTable(rep)}${toggle}
+  const rep = ddsReport(args);
+  return `<div class="card"><h3 style="margin-top:0">Движение денежных средств</h3>${repControls()}${toggle}${filter}${matrixTable(rep)}${audit}
   ${rep.balances ? `<div class="summary" style="margin-top:12px">${rep.balances.map(b => `<span>${esc(b.name)}: <b class="${b.value < 0 ? 'neg' : ''}">${fmt(b.value) === '-' ? '0' : fmt(b.value)}</b></span>`).join('')}</div>` : ''}</div>`;
 }
 function viewOpu() {
