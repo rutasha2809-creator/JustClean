@@ -1,7 +1,7 @@
 import { readStatement } from './statement.js';
 import { createApi } from './api.js';
 import { rowsFromScreen, downloadXlsx } from './xls.js';
-import { isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
+import { monthList, expandPlanned, isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
 
 const recoveryLink = new URLSearchParams(location.search).get('recovery') === '1';
 const recoveryError = new URLSearchParams(location.hash.slice(1)).get('error');
@@ -139,7 +139,7 @@ function render() {
   $('#out').onclick = async () => { await api.signOut(); S.user = null; renderLogin(); };
   $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { object: '', account: '', limit: 200 }); S.rep.object = ''; render(); };
   $('#xls') && ($('#xls').onclick = exportXls);
-  ({ ops: bindOps, dds: bindRep, opu: bindRep, prof: bindProf, own: () => { }, cons: bindCons, cal: bindCal, ref: bindRef }[S.tab])();
+  ({ ops: bindOps, dds: bindRep, opu: bindRep, prof: bindProf, own: bindOwn, cons: bindCons, cal: bindCal, ref: bindRef }[S.tab])();
 }
 const opt = (list, sel, label = x => x.name, empty = null) => (empty != null ? `<option value="">${esc(empty)}</option>` : '') + list.map(x => `<option value="${x.id}" ${String(x.id) === String(sel) ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
 
@@ -150,6 +150,7 @@ function xlsMeta() {
   const name = XLS_TABS[S.tab], br = S.branch ? brName(+S.branch) : 'Все филиалы', m = [name, 'Филиал: ' + br];
   const r = S.rep;
   if (S.tab === 'dds' || S.tab === 'opu') { m.push('Период: ' + perLabel(r.from, r.to)); m.push('Разрез: ' + (r.mode === 'objects' ? 'по объектам' : 'по месяцам') + (r.mode !== 'objects' && r.object ? ', объект: ' + objName(+r.object) : '')); }
+  if (S.tab === 'own') m.push('Период: ' + perLabel(S.cons.from, S.cons.to));
   if (S.tab === 'prof') m.push('Период: ' + perLabel(S.prof.from, S.prof.to));
   if (S.tab === 'cons') m.push('Период: ' + perLabel(S.cons.from, S.cons.to));
   if (S.tab === 'cal') { m.push('Период: ' + (S.cal.view === 'days' ? monthLabel(S.cal.month) + ', по дням' : perLabel(S.cal.from, S.cal.to) + ', по месяцам') + (S.cal.object ? ', объект: ' + objName(+S.cal.object) : '')); m.push('Прошедшие даты по факту, будущие по плану; сегодня ' + fmtDate(todayStr())); }
@@ -318,6 +319,33 @@ let ddsExcluded = new Set();
 try { ddsExcluded = new Set(JSON.parse(localStorage.getItem('cl_dds_excluded')) || []); } catch {}
 let includeMtsensk = false;
 try { includeMtsensk = localStorage.getItem('cl_dds_include_mtsensk') === 'true'; } catch {}
+function reportOps(args, selected = args.ops) {
+  const mtsensk = new Set(S.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.id));
+  const branches = new Set(S.accounts.filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
+  const mtsenskObjects = new Set(S.objects.filter(o => branches.has(o.branch_id) && /мценск|^мираторг$/i.test(o.name)).map(o => o.id));
+  selected = selected.filter(o => includeMtsensk || !mtsensk.has(o.account_id));
+  const articles = new Map(args.arts.map(a => [a.id, a]));
+  const excludedTransfers = new Set(args.ops
+    .filter(o => mtsensk.has(o.account_id) && articles.get(o.article_id)?.dds_section === 'internal')
+    .map(o => [o.branch_id, o.op_date, o.amount].join('/')));
+  const transit = args.arts.filter(a => /личные средства собственника .*транзит/i.test(a.name));
+  return selected.filter(o => {
+    if (includeMtsensk || !branches.has(o.branch_id)) return true;
+    if (mtsenskObjects.has(o.object_id) || /мцен/i.test(o.comment || '')) return false;
+    const key = [o.branch_id, o.op_date, o.amount].join('/');
+    return !(excludedTransfers.has(key) && /третьего юрлица|средств.*АБК/i.test(o.comment || ''));
+  }).map(o => {
+    const article = articles.get(o.article_id);
+    const incoming = /^Вложения/.test(article?.name) && /лоджик пост/i.test(o.comment);
+    const outgoing = /^Возврат вложений/.test(article?.name) && /забрал свои личные, внесённые 17.09/i.test(o.comment);
+    if (!incoming && !outgoing) return o;
+    const target = transit.find(a => a.kind === article.kind);
+    return target ? {...o, article_id:target.id} : o;
+  });
+}
+function businessOps() {
+  return reportOps({ops: S.ops, arts: S.articles});
+}
 function viewDds() {
   const args = repArgs();
   const mtsensk = new Set(args.accounts.filter(a => /мценск/i.test(a.name)).map(a => a.id));
@@ -329,18 +357,10 @@ function viewDds() {
   args.accounts = args.accounts.filter(a => !ddsExcluded.has('b' + a.branch_id) && (mtsensk.has(a.id) ? includeMtsensk : !ddsExcluded.has('a' + a.id)));
   const ids = new Set(args.accounts.map(a => a.id));
   const mtsenskBranches = new Set(sAccounts().filter(a => mtsensk.has(a.id)).map(a => a.branch_id));
-  const mtsenskObjects = new Set(S.objects.filter(o => mtsenskBranches.has(o.branch_id) && /мценск|^мираторг$/i.test(o.name)).map(o => o.id));
+
   const selected = args.ops.filter(o => ids.has(o.account_id));
   const articles = new Map(args.arts.map(a => [a.id, a]));
-  const excludedTransfers = new Set(args.ops
-    .filter(o => mtsensk.has(o.account_id) && articles.get(o.article_id)?.dds_section === 'internal')
-    .map(o => [o.branch_id, o.op_date, o.amount].join('/')));
-  args.ops = selected.filter(o => {
-    if (includeMtsensk || !mtsenskBranches.has(o.branch_id)) return true;
-    if (mtsenskObjects.has(o.object_id) || /мцен/i.test(o.comment || '')) return false;
-    const key = [o.branch_id, o.op_date, o.amount].join('/');
-    return !(excludedTransfers.has(key) && /третьего юрлица|средств.*АБК/i.test(o.comment || ''));
-  });
+  args.ops = reportOps(args, selected);
   const adjustments = args.ops.filter(o => isAdjustment(articles.get(o.article_id)) && o.op_date &&
     ym(o.op_date) >= args.from && ym(o.op_date) <= args.to &&
     (args.mode === 'objects' || args.objectId == null || o.object_id === args.objectId));
@@ -373,7 +393,7 @@ function viewDds() {
   ${rep.balances ? `<div class="summary" style="margin-top:12px">${rep.balances.map(b => `<span>${esc(b.name)}: <b class="${b.value < 0 ? 'neg' : ''}">${fmt(b.value) === '-' ? '0' : fmt(b.value)}</b></span>`).join('')}</div>` : ''}</div>`;
 }
 function viewOpu() {
-  return `<div class="card"><h3 style="margin-top:0">Отчёт о прибылях и убытках</h3>${repControls()}${matrixTable(opuReport(repArgs()))}</div>`;
+  return `<div class="card"><h3 style="margin-top:0">Отчёт о прибылях и убытках</h3>${repControls()}${matrixTable(opuReport({ ...repArgs(), ops: businessOps().filter(inBr) }))}</div>`;
 }
 function bindRep() {
   document.querySelectorAll('[data-mtsensk]').forEach(box => box.onchange = () => {
@@ -396,7 +416,7 @@ function bindRep() {
 /* ---------- Рентабельность ---------- */
 function viewProf() {
   const p = S.prof, to = p.to < p.from ? p.from : p.to;
-  const d = profitability({ ops: sOps(), arts: S.articles, objects: labeled(sObjects()), from: p.from, to });
+  const d = profitability({ ops: businessOps().filter(inBr), arts: S.articles, objects: labeled(sObjects()), from: p.from, to });
   const row = (r, cls = '') => `<tr class="${cls}"><td>${esc(r.name)}</td><td class="num">${fmt(r.revenue)}</td><td class="num">${fmt(r.direct)}</td><td class="num ${r.margin < 0 ? 'neg' : ''}">${fmt(r.margin)}</td><td class="num">${fmt(r.adm)}</td><td class="num">${fmt(r.com)}</td><td class="num">${fmt(r.agent)}</td><td class="num ${r.tax < 0 ? 'neg' : ''}">${fmt(r.tax)}</td><td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${fmt(r.profit)}</td><td class="num ${r.rentab < 0 ? 'neg' : ''}">${r.rentab == null ? '' : fmt(r.rentab) + '%'}</td></tr>`;
   return `<div class="card"><h3 style="margin-top:0">Рентабельность по объектам</h3><div class="toolbar"><label>С<input type="month" id="p-from" value="${p.from}"></label><label>По<input type="month" id="p-to" value="${p.to}"></label></div>
   <div class="tablewrap"><table><thead><tr><th>Объект</th><th class="num">Выручка</th><th class="num">Прямые расходы</th><th class="num">Маржа</th><th class="num">Административные</th><th class="num">Коммерческие</th><th class="num">Агентские</th><th class="num">Налоги и прочее</th><th class="num">Прибыль</th><th class="num">Рентабельность</th></tr></thead><tbody>
@@ -408,22 +428,95 @@ function bindProf() { ['from', 'to'].forEach(k => ($('#p-' + k).onchange = () =>
 const sumOps = (ops, artId, from = null, to = null) => r2(ops.filter(o => o.op_date && o.article_id === artId && (!from || ym(o.op_date) >= from) && (!to || ym(o.op_date) <= to)).reduce((t, o) => t + Number(o.amount), 0));
 // Возвраты: «Возврат дивидендов <имя>» уменьшает выплаченные дивиденды, «Возврат вложений <имя>» уменьшает вложенное
 const retSum = (ops, name, from = null, to = null) => { const a = S.articles.find(x => x.name === name); return a ? sumOps(ops, a.id, from, to) : 0; };
-const branchProfit = (b, from = '2000-01', to = '2999-12') => profitability({ ops: S.ops.filter(o => o.branch_id === b.id), arts: S.articles, objects: S.objects.filter(o => o.branch_id === b.id), from, to }).total;
+const branchProfit = (b, from = '2000-01', to = '2999-12') => profitability({ ops: businessOps().filter(o => o.branch_id === b.id), arts: S.articles, objects: S.objects.filter(o => o.branch_id === b.id), from, to }).total;
+function bindOwn() {
+  for (const key of ['from', 'to']) {
+    $('#owner-' + key).onchange = e => {
+      if (e.target.value) S.cons[key] = e.target.value;
+      render();
+    };
+  }
+}
+
 function viewOwn() {
-  const brs = activeBranches().filter(b => !S.branch || String(b.id) === S.branch);
-  const blocks = brs.map(b => {
-    const ops = S.ops.filter(o => o.branch_id === b.id), prof = branchProfit(b).profit, owners = S.owners.filter(w => w.branch_id === b.id && w.active);
-    let tAcc = 0, tPaid = 0, tIn = 0;
-    const rows = owners.map(w => {
-      const acc = r2(prof * Number(w.share) / 100), paid = r2((w.dividend_article_id ? sumOps(ops, w.dividend_article_id) : 0) - retSum(ops, 'Возврат дивидендов ' + w.name)), inn = r2((w.contribution_article_id ? sumOps(ops, w.contribution_article_id) : 0) - retSum(ops, 'Возврат вложений ' + w.name));
-      tAcc += acc; tPaid += paid; tIn += inn;
-      return `<tr><td>${esc(w.name)}</td><td class="num">${fmt(Number(w.share))}%</td><td class="num">${fmt(acc)}</td><td class="num">${fmt(paid)}</td><td class="num ${acc - paid < 0 ? 'neg' : ''}">${fmt(r2(acc - paid))}</td><td class="num">${fmt(inn)}</td></tr>`;
+  const from = S.cons.from, to = S.cons.to < from ? from : S.cons.to;
+  const cols = monthList(from, to);
+  const articles = new Map(S.articles.map(a => [a.id, a]));
+  const data = businessOps();
+  const current = ym(todayStr());
+  const forecastMonth = ym(nextMonth01(current));
+  const historyStart = new Date(current + '-01T00:00:00Z');
+  historyStart.setUTCMonth(historyStart.getUTCMonth() - 3);
+  const history = monthList(historyStart.toISOString().slice(0,7), current).slice(0,3);
+  const blocks = activeBranches().filter(inBranch => !S.branch || String(inBranch.id) === S.branch).map(b => {
+    const ops = data.filter(o => o.branch_id === b.id);
+    const objects = S.objects.filter(o => o.branch_id === b.id);
+    const paid = month => ops.filter(o => ym(o.op_date) === month);
+    const sum = (list, test) => r2(list.filter(o => test(articles.get(o.article_id), o)).reduce((n,o) => n + Number(o.amount), 0));
+    const tax = a => a?.kind === 'expense' && (a.opu_group === 'Налоги' || /налог|взнос/i.test(a.name));
+    const results = cols.map(month => {
+      const result = profitability({ops, arts:S.articles, objects, from:month, to:month}).total;
+      const charges = sum(ops.filter(o => ym(o.period) === month), a => a?.opu_group === 'Налоги' && a.kind === 'expense');
+      return {...result, charges, otherNet:r2(charges-result.tax), received:sum(paid(month), a => a?.opu_group === 'Выручка' && a.kind === 'income'), taxesPaid:sum(paid(month), tax)};
     });
-    return `<div class="card"><h3 style="margin-top:0">${esc(b.name)}</h3><div class="summary"><span>Прибыль филиала: <b class="${prof < 0 ? 'neg' : ''}">${fmt(prof) === '-' ? '0' : fmt(prof)}</b></span></div>
-    <div class="tablewrap"><table><thead><tr><th>Собственник</th><th class="num">Доля</th><th class="num">Начислено</th><th class="num">Выплачено дивидендов</th><th class="num">Остаток к выплате</th><th class="num">Вложено</th></tr></thead><tbody>
-    ${rows.join('') || '<tr><td colspan="6" class="muted">Собственники не заданы</td></tr>'}${owners.length > 1 ? `<tr class="total"><td>Итого</td><td></td><td class="num">${fmt(r2(tAcc))}</td><td class="num">${fmt(r2(tPaid))}</td><td class="num">${fmt(r2(tAcc - tPaid))}</td><td class="num">${fmt(r2(tIn))}</td></tr>` : ''}</tbody></table></div></div>`;
+    const rows = [];
+    const section = label => rows.push({type:'section', label});
+    const add = (label, values, type='article', total=r2(values.reduce((n,x) => n+x,0))) => {
+      rows.push({label, type, vals:Object.fromEntries(cols.map((m,i) => [m, values[i]])), total});
+      return total;
+    };
+    const metric = (name,key,type) => add(name,results.map(x => x[key]),type);
+    section('Деньги по дате оплаты, ₽');
+    metric('Получено от клиентов','received');
+    metric('Уплачено налогов и взносов','taxesPaid');
+    section('Прибыль по периоду оказания услуг, ₽');
+    const revenue = metric('Выручка за выполненные работы','revenue');
+    metric('Прямые расходы на объекты','direct');
+    const margin = metric('Маржинальная прибыль','margin','subtotal');
+    const rate = (name,key,total) => add(name,results.map(x => x.revenue ? r2(x[key]*100/x.revenue) : null),'percent',revenue ? r2(total*100/revenue) : null);
+    rate('Маржинальность','margin',margin);
+    metric('Офис и управление','adm');
+    metric('Реклама и продажи','com');
+    metric('Агентские','agent');
+    metric('Налоги и взносы по периодам','charges');
+    metric('Прочие доходы за вычетом расходов','otherNet');
+    const profit = metric('Чистая прибыль','profit','total');
+    rate('Рентабельность по чистой прибыли','profit',profit);
+    const owners = S.owners.filter(w => w.branch_id === b.id && w.active);
+    const allocated = cols.map(() => 0);
+    const full = r2(owners.reduce((n,w) => n + Number(w.share),0)) === 100;
+    owners.forEach((w,index) => {
+      section(w.name + ' · доля ' + fmt(Number(w.share)) + '%');
+      const amounts = id => cols.map(m => id ? sumOps(ops,id,m,m) : 0);
+      const refunds = label => cols.map(m => retSum(ops,label + ' ' + w.name,m,m));
+      const investments = amounts(w.contribution_article_id);
+      const returned = refunds('Возврат вложений');
+      add('Вложено личных средств',investments);
+      add('Возмещено собственнику',returned);
+      add('Вложения за вычетом возмещений',investments.map((x,i) => r2(x-returned[i])),'subtotal');
+      const shares = results.map((r,i) => {
+        const value = full && index === owners.length-1 ? r2(r.profit-allocated[i]) : r2(r.profit*Number(w.share)/100);
+        allocated[i] += value;
+        return value;
+      });
+      const dividends = amounts(w.dividend_article_id);
+      const back = refunds('Возврат дивидендов');
+      add('Расчётная доля прибыли',shares);
+      add('Получено дивидендов',dividends);
+      if (back.some(Boolean)) add('Возвращено дивидендов',back);
+      add('Доля прибыли за вычетом выплат',shares.map((x,i) => r2(x-dividends[i]+back[i])),'total');
+    });
+    const plans = reportOps({ops:S.planned.filter(p => p.branch_id === b.id), arts:S.articles});
+    const planned = expandPlanned(plans,forecastMonth+'-01',nextMonth01(forecastMonth)).filter(p => ym(p.date) === forecastMonth && tax(articles.get(p.article_id)));
+    const enough = history.every(m => paid(m).length);
+    const estimate = planned.length ? sum(planned,tax) : enough ? r2(history.reduce((n,m) => n+sum(paid(m),tax),0)/3) : null;
+    const source = planned.length ? 'План из платёжного календаря' : enough ? 'Оценка по средним выплатам за ' + perLabel(history[0],history[2]) : 'Недостаточно данных за три месяца';
+    return `<div class="card"><h3>${esc(b.name)}</h3><div class="summary"><span>Налоги и взносы · ${monthLabel(forecastMonth)} <b>${estimate == null ? '—' : (estimate === 0 ? '0' : fmt(estimate)) + ' ₽'}</b></span><span>${source}</span></div>
+      ${matrixTable({cols,colLabels:cols.map(monthLabel),rows})}
+      <p class="muted">Доля прибыли рассчитана по доле собственника с учётом убытков. Минус в итоге означает превышение выплат над долей прибыли за выбранный период. Входящие долги в расчёт не входят.</p></div>`;
   });
-  return blocks.join('') || '<div class="card muted">Филиалов нет</div>';
+  return `<div class="card"><h3>Итоги по месяцам</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label></div>
+    <p class="muted">${includeMtsensk ? 'С Мценском' : 'Без Мценска'} · Выбор меняется в ДДС. Текущий месяц предварительный.</p></div>` + blocks.join('');
 }
 
 /* ---------- Свод по филиалам ---------- */
@@ -431,11 +524,12 @@ const nextMonth01 = k => { let [y, m] = k.split('-').map(Number); m++; if (m > 1
 function consData() {
   const c = S.cons, to = c.to < c.from ? c.from : c.to, end = nextMonth01(to);
   return activeBranches().map(b => {
-    const ops = S.ops.filter(o => o.branch_id === b.id), t = branchProfit(b, c.from, to);
+    const ops = businessOps().filter(o => o.branch_id === b.id), t = branchProfit(b, c.from, to);
     const divIds = new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.dividend_article_id));
     const owNames = [...new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.name))];
     const div = r2([...divIds].reduce((s, id) => s + sumOps(ops, id, c.from, to), 0) - owNames.reduce((s, n) => s + retSum(ops, 'Возврат дивидендов ' + n, c.from, to), 0));
-    const cash = balanceAt(end, S.accounts.filter(a => a.branch_id === b.id), ops, S.articles);
+    const accounts = S.accounts.filter(a => a.branch_id === b.id && (includeMtsensk || !/мценск/i.test(a.name)));
+    const cash = balanceAt(end, accounts, S.ops, S.articles);
     return { name: b.name, revenue: t.revenue, direct: t.direct, other: t.other, profit: t.profit, rentab: t.revenue ? r2(t.profit / t.revenue * 100) : null, div, cash };
   });
 }
@@ -458,7 +552,7 @@ function calDefaults() {
 function viewCal() {
   const c = S.cal, today = todayStr(), days = c.view === 'days';
   const from = days ? c.month : c.from, to = days ? c.month : (c.to < c.from ? c.from : c.to);
-  const d = payCalendar({ ops: sOps(), planned: sPlanned(), arts: S.articles, objects: labeled(sObjects()), accounts: sAccounts(), from, to, today, objectId: c.object ? +c.object : null, view: days ? 'days' : 'months' });
+  const d = payCalendar({ ops: businessOps().filter(inBr), planned: reportOps({ops:sPlanned(), arts:S.articles}), arts: S.articles, objects: labeled(sObjects()), accounts: sAccounts(), from, to, today, objectId: c.object ? +c.object : null, view: days ? 'days' : 'months' });
   d.colLabels = d.cols.map((k, i) => (days ? d.colLabels[i] : monthLabel(k)) + ' ' + d.status[k]);
   d.colClass = Object.fromEntries(d.cols.map(k => [k, d.status[k] === 'план' ? 'plancol' : d.status[k] === 'факт' ? '' : 'nowcol']));
   const sumB = v => (fmt(v) === '-' ? '0' : fmt(v));

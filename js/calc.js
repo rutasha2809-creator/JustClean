@@ -4,7 +4,7 @@ export const MONTHS_RU = ['январь','февраль','март','апрел
 export const OPU_ORDER = ['Выручка', 'Прямые расходы', '#Маржинальная прибыль', 'Административные', 'Коммерческие', 'Агентские', '#Операционная прибыль', 'Прочие доходы и расходы', 'Налоги', '#Чистая прибыль'];
 // Старое название группы до разделения: считаем коммерческими (кроме агентских статей)
 export const opuGroup = a => (a.opu_group === 'Коммерческие и агентские' ? (/агентск/i.test(a.name) ? 'Агентские' : 'Коммерческие') : a.opu_group);
-export const DDS_SECTIONS = [['operating','Операционная деятельность'], ['investing','Инвестиционная деятельность'], ['financing','Финансовая деятельность']];
+export const DDS_SECTIONS = [['operating','Операционная деятельность'], ['investing','Инвестиционная деятельность'], ['financing','Займы и кредиты'], ['owners','Расчёты с собственниками'], ['transit','Транзитные операции']];
 
 export const r2 = x => Math.round((x + Number.EPSILON) * 100) / 100;
 export const ym = d => (d ? String(d).slice(0, 7) : null);
@@ -82,6 +82,31 @@ function ownerDetails(rows, cols) {
   });
 }
 
+function cashSection(a) {
+  if (a.dds_section !== 'financing') return a.dds_section;
+  if (/транзит|вне учёта/i.test(a.name)) return 'transit';
+  if (/дивиденд|вложени/i.test(a.name)) return 'owners';
+  return 'financing';
+}
+
+// Убираем из движения денег только подтверждённые пары оплаты из личных средств.
+export function companyCash(ops, arts) {
+  const am = artMap(arts);
+  const omit = new Set();
+  for (const o of ops) {
+    if (!o.op_date || !/^Покрытие расхода:/i.test(o.comment || '') ||
+        !/^Вложения/.test(am.get(o.article_id)?.name || '')) continue;
+    const matches = ops.filter(x => !omit.has(x) && x.account_id === o.account_id &&
+      x.op_date === o.op_date && x.object_id === o.object_id && Number(x.amount) === Number(o.amount) &&
+      am.get(x.article_id)?.kind === 'expense' && am.get(x.article_id)?.dds_section === 'operating');
+    if (matches.length === 1) {
+      omit.add(o);
+      omit.add(matches[0]);
+    }
+  }
+  return ops.filter(o => !omit.has(o));
+}
+
 // Отчёт ДДС. objectIds: null = свод по всем объектам, иначе массив id. mode: 'months' | 'objects'
 export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = null, mode = 'months', checkpoint = null }) {
   const months = monthList(from, to);
@@ -96,11 +121,12 @@ export function ddsReport({ ops, arts, objects, accounts, from, to, objectId = n
     cols = months; colLabels = months.map(monthLabel); colOf = (o, d) => ym(d);
   }
   const scoped = ops.filter(o => o.op_date && ym(o.op_date) >= from && ym(o.op_date) <= to && (mode === 'objects' || objectId == null || o.object_id === objectId));
-  const m = sumMatrix(scoped, arts, 'cash', colOf, cols);
+  const cash = companyCash(scoped, arts);
+  const m = sumMatrix(cash, arts, 'cash', colOf, cols);
   const rows = []; const flow = {}; cols.forEach(c => flow[c] = 0);
   for (const [sec, title] of DDS_SECTIONS) {
-    const inc = arts.filter(a => a.dds_section === sec && a.kind === 'income').sort((a, b) => a.sort - b.sort);
-    const exp = arts.filter(a => a.dds_section === sec && a.kind === 'expense').sort((a, b) => a.sort - b.sort);
+    const inc = arts.filter(a => cashSection(a) === sec && a.kind === 'income').sort((a, b) => a.sort - b.sort);
+    const exp = arts.filter(a => cashSection(a) === sec && a.kind === 'expense').sort((a, b) => a.sort - b.sort);
     const ri = artRows(inc, m, cols, 2), re = artRows(exp, m, cols, 2);
     if (!ri.length && !re.length) continue;
     const tin = rowVals(cols, c => ri.reduce((s, r) => s + r.vals[c], 0)), tex = rowVals(cols, c => re.reduce((s, r) => s + r.vals[c], 0));
