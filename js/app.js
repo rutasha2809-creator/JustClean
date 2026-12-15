@@ -499,15 +499,13 @@ function viewOwn() {
     const owners = S.owners.filter(w => w.branch_id === b.id && w.active);
     const allocated = cols.map(() => 0);
     const full = r2(owners.reduce((n,w) => n + Number(w.share),0)) === 100;
-    owners.forEach((w,index) => {
-      section(w.name + ' · расходы из личных средств · доля ' + fmt(Number(w.share)) + '%');
+    const money = n => (n === 0 ? '0' : fmt(n)) + ' ₽';
+    const total = values => r2(values.reduce((sum,value) => sum + value,0));
+    const ownerCards = owners.map((w,index) => {
       const amounts = id => cols.map(m => id ? sumOps(ops,id,m,m) : 0);
       const refunds = label => cols.map(m => retSum(ops,label + ' ' + w.name,m,m));
       const investments = amounts(w.contribution_article_id);
       const returned = refunds('Возврат вложений');
-      add('Вложено личных средств',investments);
-      add('Компенсировано расходов',returned);
-      add('Оплачено из своих за вычетом компенсаций',investments.map((x,i) => r2(x-returned[i])),'subtotal');
       const shares = results.map((r,i) => {
         const value = full && index === owners.length-1 ? r2(r.profit-allocated[i]) : r2(r.profit*Number(w.share)/100);
         allocated[i] += value;
@@ -515,23 +513,60 @@ function viewOwn() {
       });
       const dividends = amounts(w.dividend_article_id);
       const back = refunds('Возврат дивидендов');
-      section(w.name + ' · дивиденды');
-      add('Расчётная доля прибыли',shares);
-      add('Получено дивидендов',dividends);
-      if (back.some(Boolean)) add('Возвращено дивидендов',back);
-      add('Доля прибыли за вычетом выплат',shares.map((x,i) => r2(x-dividends[i]+back[i])),'total');
+      const due = r2(total(shares) - total(dividends) + total(back));
+      const repay = r2(total(investments) - total(returned));
+      const line = (label, amount, emphasis = false) =>
+        `<tr class="${emphasis ? 'total' : ''}"><td>${label}</td><td class="num">${money(amount)}</td></tr>`;
+      const balanceLine = (amount, positive, negative) =>
+        line(amount < 0 ? negative : positive, Math.abs(amount), true);
+      const monthly = (headers, series) => {
+        const head = headers.map(h => '<th class="num">' + h + '</th>').join('');
+        const cells = values => values.map(v => '<td class="num">' + money(v) + '</td>').join('');
+        const body = cols.map((m,i) => `<tr><td>${monthLabel(m)}</td>${cells(series.map(values => values[i]))}</tr>`).join('');
+        return `<div class="tablewrap"><table><thead><tr><th>Месяц</th>${head}</tr></thead>
+          <tbody>${body}<tr class="total"><td>Итого</td>${cells(series.map(total))}</tr></tbody></table></div>`;
+      };
+      return `<article class="owner-report">
+        <h3>${esc(w.name)} · ${fmt(Number(w.share))}% прибыли</h3>
+        <h4>Дивиденды</h4>
+        <table><tbody>
+          ${line('По доле в прибыли',total(shares))}
+          ${line('Получено',total(dividends))}
+          ${back.some(Boolean) ? line('Возвращено компании',total(back)) : ''}
+          ${balanceLine(due,'Осталось выплатить','Получено сверх доли прибыли')}
+        </tbody></table>
+        <h4>Расходы бизнеса из личных денег</h4>
+        <table><tbody>
+          ${line('Вложено в бизнес',total(investments))}
+          ${line('Компания вернула',total(returned))}
+          ${balanceLine(repay,'Осталось возместить','Возмещено сверх вложений периода')}
+        </tbody></table>
+        <details><summary>Посмотреть по месяцам</summary>
+          <h3>${esc(w.name)} · дивиденды</h3>
+          ${monthly(['Доля прибыли','Получено','Возвращено'],[shares,dividends,back])}
+          <h3>${esc(w.name)} · расходы бизнеса</h3>
+          ${monthly(['Вложено','Возмещено'],[investments,returned])}
+        </details>
+      </article>`;
     });
     const plans = reportOps({ops:S.planned.filter(p => p.branch_id === b.id), arts:S.articles});
     const planned = expandPlanned(plans,forecastMonth+'-01',nextMonth01(forecastMonth)).filter(p => ym(p.date) === forecastMonth && tax(articles.get(p.article_id)));
     const enough = history.every(m => paid(m).length);
     const estimate = planned.length ? sum(planned,tax) : enough ? r2(history.reduce((n,m) => n+sum(paid(m),tax),0)/3) : null;
     const source = planned.length ? 'План из платёжного календаря' : enough ? 'Оценка по средним выплатам за ' + perLabel(history[0],history[2]) : 'Недостаточно данных за три месяца';
-    return `<div class="card"><h3>${esc(b.name)}</h3><div class="summary"><span>Налоги и взносы · ${monthLabel(forecastMonth)} <b>${estimate == null ? '—' : (estimate === 0 ? '0' : fmt(estimate)) + ' ₽'}</b></span><span>${source}</span></div>
-      ${matrixTable({cols,colLabels:cols.map(monthLabel),rows})}
-      <p class="muted">Доля прибыли рассчитана по доле собственника с учётом убытков. Минус в итоге означает превышение выплат над долей прибыли за выбранный период. Входящие долги в расчёт не входят.</p></div>`;
+    return `<div class="card"><h3>${esc(b.name)} · ${perLabel(from,to)}</h3>
+      <div class="summary"><span>Чистая прибыль <b>${money(profit)}</b></span>
+        <span>Маржинальность <b>${revenue ? fmt(r2(100*margin/revenue))+'%' : '—'}</b></span>
+        <span>Рентабельность <b>${revenue ? fmt(r2(100*profit/revenue))+'%' : '—'}</b></span></div>
+      <div class="owner-grid">${ownerCards.join('') || '<p>Для филиала ещё не указаны собственники.</p>'}</div>
+      <details class="owner-business"><summary>Как рассчитана прибыль и сколько запланировать на налоги</summary>
+        <h3>Доходы и расходы по месяцам</h3>
+        ${matrixTable({cols,colLabels:cols.map(monthLabel),rows})}
+        <div class="summary"><span>Налоги и взносы · ${monthLabel(forecastMonth)} <b>${estimate == null ? '—' : money(estimate)}</b></span><span>${source}</span></div>
+      </details></div>`;
   });
-  return `<div class="card"><h3>Итоги по месяцам</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label></div>
-    <p class="muted">${includeMtsensk ? 'С Мценском' : 'Без Мценска'} · Выбор меняется в ДДС. Текущий месяц предварительный.</p></div>` + blocks.join('');
+  return `<div class="card"><h3>Расчёты с собственниками</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label></div>
+    <p class="muted">${includeMtsensk ? 'С Мценском' : 'Без Мценска'}. Расчёт за выбранный период без долгов прошлых месяцев. Дивиденды рассчитаны по доле в чистой прибыли с учётом убытков. ${to >= current ? 'Текущий месяц предварительный.' : ''}</p></div>` + blocks.join('');
 }
 
 /* ---------- Свод по филиалам ---------- */

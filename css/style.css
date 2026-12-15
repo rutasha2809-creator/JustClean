@@ -74,3 +74,14 @@ tr.planrow td{background:color-mix(in srgb,#3b82f6 5%,transparent)}
 .form label.check{flex-direction:row;align-items:center;gap:8px;color:var(--ink);font-size:14px}
 table.rep .plancol{background:color-mix(in srgb,#3b82f6 7%,transparent)}
 table.rep .nowcol{background:color-mix(in srgb,var(--amber) 10%,transparent)}
+.owner-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:18px; margin:18px 0; align-items:start }
+.owner-report { min-width:0; border:1px solid #dfe6eb; border-radius:12px; padding:16px }
+.owner-report h3 { margin:0 0 12px }
+.owner-report h4 { color:#1b715f; margin:18px 0 6px }
+.owner-report > table { width:100%; min-width:0; table-layout:auto }
+.owner-report > table td:first-child { white-space:normal; padding-left:6px }
+.owner-report > table td.num { white-space:nowrap; padding-right:6px }
+.owner-report > table tr.total { background:#e9f4f1 }
+.owner-report details, .owner-business { margin-top:16px }
+.owner-report summary, .owner-business summary { color:#176f60; cursor:pointer; padding:8px 0 }
+.owner-report details h3 { margin-top:16px; font-size:15px }
