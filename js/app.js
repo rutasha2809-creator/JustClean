@@ -308,7 +308,7 @@ function matrixTable(rep) {
   const cc = c => (rep.colClass ? ' ' + (rep.colClass[c] || '') : '');
   const cell = (row, v, c) => { const pc = row.type === 'percent'; return `<td class="num ${v < 0 ? 'neg' : ''}${c ? cc(c) : ''}">${v == null ? '' : pc ? (v === 0 ? '-' : fmt(v) + '%') : fmt(v)}</td>`; };
   return `<div class="tablewrap"><table class="rep"><thead><tr><th>Статья</th>${rep.colLabels.map((l, i) => `<th class="num${cc(rep.cols[i])}">${esc(l)}</th>`).join('')}<th class="num">Итого</th></tr></thead><tbody>
-  ${rep.rows.map(r => r.type === 'section' ? `<tr class="section"><td colspan="${rep.cols.length + 2}">${esc(r.label)}</td></tr>` : `<tr class="${r.type}"><td>${esc(r.label)}</td>${rep.cols.map(c => cell(r, r.vals[c], c)).join('')}${cell(r, r.total)}</tr>`).join('')}
+  ${rep.rows.map(r => r.type === 'section' ? `<tr class="section"><td colspan="${rep.cols.length + 2}">${esc(r.label === "Коммерческие" ? "Реклама и маркетинг" : r.label)}</td></tr>` : `<tr class="${r.type}"><td>${esc(r.label === "Коммерческие" ? "Реклама и маркетинг" : r.label)}</td>${rep.cols.map(c => cell(r, r.vals[c], c)).join('')}${cell(r, r.total)}</tr>`).join('')}
   </tbody></table></div>`;
 }
 function repArgs() {
@@ -431,9 +431,9 @@ function bindRep() {
 function viewProf() {
   const p = S.prof, to = p.to < p.from ? p.from : p.to;
   const d = profitability({ ops: businessOps().filter(inBr), arts: S.articles, objects: labeled(sObjects()), from: p.from, to });
-  const row = (r, cls = '') => `<tr class="${cls}"><td>${esc(r.name)}</td><td class="num">${fmt(r.revenue)}</td><td class="num">${fmt(r.direct)}</td><td class="num ${r.margin < 0 ? 'neg' : ''}">${fmt(r.margin)}</td><td class="num">${fmt(r.adm)}</td><td class="num">${fmt(r.com)}</td><td class="num">${fmt(r.agent)}</td><td class="num ${r.tax < 0 ? 'neg' : ''}">${fmt(r.tax)}</td><td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${fmt(r.profit)}</td><td class="num ${r.rentab < 0 ? 'neg' : ''}">${r.rentab == null ? '' : fmt(r.rentab) + '%'}</td></tr>`;
+  const row = (r, cls = '') => `<tr class="${cls}"><td>${esc(r.name)}</td><td class="num">${fmt(r.revenue)}</td><td class="num">${fmt(r.direct)}</td><td class="num ${r.margin < 0 ? 'neg' : ''}">${r.common ? "—" : fmt(r.margin)}</td><td class="num">${fmt(r.adm)}</td><td class="num">${fmt(r.com)}</td><td class="num">${fmt(r.agent)}</td><td class="num ${r.tax < 0 ? 'neg' : ''}">${fmt(r.tax)}</td><td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${fmt(r.profit)}</td><td class="num ${r.rentab < 0 ? 'neg' : ''}">${r.rentab == null ? '' : fmt(r.rentab) + '%'}</td></tr>`;
   return `<div class="card"><h3 style="margin-top:0">Рентабельность по объектам</h3><div class="toolbar"><label>С<input type="month" id="p-from" value="${p.from}"></label><label>По<input type="month" id="p-to" value="${p.to}"></label></div>
-  <div class="tablewrap"><table><thead><tr><th>Объект</th><th class="num">Выручка</th><th class="num">Прямые расходы</th><th class="num">Маржа</th><th class="num">Административные</th><th class="num">Коммерческие</th><th class="num">Агентские</th><th class="num">Налоги и прочее</th><th class="num">Прибыль</th><th class="num">Рентабельность</th></tr></thead><tbody>
+  <div class="tablewrap"><table><thead><tr><th>Объект</th><th class="num">Выручка</th><th class="num">Прямые расходы</th><th class="num">Маржа</th><th class="num">Административные</th><th class="num">Реклама и маркетинг</th><th class="num">Агентские</th><th class="num">Налоги и прочее</th><th class="num">Прибыль</th><th class="num">Рентабельность</th></tr></thead><tbody>
   ${d.rows.sort((a, b) => b.profit - a.profit).map(r => row(r)).join('')}${d.common ? row(d.common) : ''}${row(d.total, 'total')}</tbody></table></div></div>`;
 }
 function bindProf() { ['from', 'to'].forEach(k => ($('#p-' + k).onchange = () => { S.prof[k] = $('#p-' + k).value; render(); })); }
@@ -490,7 +490,7 @@ function viewOwn() {
     const rate = (name,key,total) => add(name,results.map(x => x.revenue ? r2(x[key]*100/x.revenue) : null),'percent',revenue ? r2(total*100/revenue) : null);
     rate('Маржинальность','margin',margin);
     metric('Офис и управление','adm');
-    metric('Реклама и продажи','com');
+    metric('Реклама и маркетинг','com');
     metric('Агентские','agent');
     metric('Налоги и взносы по периодам','charges');
     metric('Прочие доходы за вычетом расходов','otherNet');
