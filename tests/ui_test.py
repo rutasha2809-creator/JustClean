@@ -247,7 +247,8 @@ with sync_playwright() as pw:
     check('выгрузка операций: колонка филиала при всех филиалах', 'Филиал' in hdr, hdr)
     data = rows[rows.index(hdr)+1:]
     check('выгрузка операций: 4 строки', len(data)==4, data)
-    check('выгрузка операций: сумма числом со знаком', sorted(r[-1] for r in data)==[-30000,-14300,10000,58600], [r[-1] for r in data])
+    check('выгрузка операций: сумма числом со знаком', sorted(r[hdr.index('Сумма')] for r in data)==[-30000,-14300,10000,58600], data)
+    check('выгрузка операций: поля CRM', list(hdr[-2:]) == ['ID операции', 'Группа ОПУ'] and all(isinstance(r[-2], int) and r[-1] for r in data), hdr)
     check('выгрузка операций: дата как дата', isinstance(data[0][0], datetime.datetime), data[0][0])
     check('выгрузка операций: шапка с филиалом и отбором', rows[1][0]=='Филиал: Все филиалы' and rows[2][0].startswith('Отбор: все'), rows[:4])
     pb.click('[data-tab=own]'); fn, ws, rows = xls(pb)

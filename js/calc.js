@@ -219,7 +219,7 @@ export function opuReport({ ops, arts, objects, from, to, objectId = null, mode 
   return { cols, colLabels, rows };
 }
 
-// Рентабельность по объектам за период (по начислению). Общие расходы ("Все объекты") отдельной строкой
+// Рентабельность по объектам за период (по начислению). Общие суммы учитываются только в итоге компании.
 // other = adm + com + agent + tax (налоги и прочие доходы/расходы); все расходы положительные
 const PZ = () => ({ revenue: 0, direct: 0, adm: 0, com: 0, agent: 0, tax: 0 });
 const PK = ['revenue', 'direct', 'adm', 'com', 'agent', 'tax'];
@@ -247,11 +247,14 @@ export function profitability({ ops, arts, objects, from, to }) {
   const list = objects.filter(o => !o.is_common && by[o.id]).map(o => mk(o.id, o.name, false, by[o.id]));
   const commons = objects.filter(o => o.is_common && by[o.id]);
   const merged = commons.reduce((a, o) => add(a, by[o.id]), PZ());
-  const common = commons.length ? mk(commons[0].id, commons.length > 1 ? 'Общие расходы (все филиалы)' : commons[0].name + ' (общие расходы)', true, merged) : null;
-  const all = [...list, ...(common ? [common] : [])];
-  const t = all.reduce((s, r) => add(s, r), PZ());
-  const total = mk('total', 'Итого по компании', false, t);
-  return { rows: list, common, total };
+  const common = commons.length ? Object.fromEntries(PK.map(k => [k, r2(merged[k])])) : null;
+  if (common) {
+    common.other = r2(common.adm + common.com + common.agent + common.tax);
+    common.expenses = r2(common.direct + common.other);
+  }
+  const subtotal = mk('objects', 'Итого по объектам', false, list.reduce(add, PZ()));
+  const total = mk('total', 'Итого по компании', false, add(subtotal, common || PZ()));
+  return { rows: list, common, subtotal, total };
 }
 
 // Платёжный календарь
@@ -326,12 +329,64 @@ export function payCalendar({ ops, planned, arts, objects, accounts: allAccounts
   return { ...rep, items, opening, closing: objectId == null ? bal(nextMonthStart(to)) : run, todayBalance: actual(addDay(today)), gaps, minPlan, withBalance: objectId == null, skipped: allAccounts.filter(a => skip.has(a.id)) };
 }
 
+// Платёж без периода допустим при подтверждённом возврате или отдельных начислениях.
+// Сопоставляем только явные ссылки в комментариях, суммы сверяем в копейках.
+function reconciledPayments(ops, am) {
+  const done = new Set(), groups = new Map(), used = new Map();
+  const cents = o => Math.round(Number(o.amount) * 100);
+  const payments = ops.filter(o => o.op_date && !o.period && cents(o) > 0 && am.get(o.article_id)?.kind === 'expense');
+  const byId = new Map(payments.map(o => [o.id, o]));
+  const same = (x, y) => x.branch_id === y.branch_id && x.object_id === y.object_id;
+  for (const o of ops) {
+    if (o.op_date || !o.period || !am.get(o.article_id)?.opu_group) continue;
+    // «операция 123», «проводки 123 и 124»
+    const ref = /(?:операци[яи]|проводк[аи])\s+№?\s*(\d+(?:(?:\s*,\s*|\s+и\s+)№?\s*\d+)*)/i.exec(o.comment || '');
+    if (!ref) continue;
+    const ids = [...new Set(ref[1].match(/\d+/g).map(Number))].sort((a,b) => a-b);
+    const key = ids.join(',');
+    if (!groups.has(key)) {
+      groups.set(key, { rows: ids.map(id => byId.get(id)), total: 0 });
+      for (const id of ids) used.set(id, (used.get(id) || 0) + 1);
+    }
+    const group = groups.get(key);
+    if (!group.rows.every(p => p && same(p, o) && p.article_id === o.article_id) || !(cents(o) > 0)) group.invalid = true;
+    group.total += cents(o);
+  }
+  for (const { rows, total, invalid } of groups.values()) {
+    if (!invalid && rows.every(p => used.get(p.id) === 1) && rows.reduce((s,p) => s + cents(p), 0) === total)
+      rows.forEach(p => done.add(p));
+  }
+  const refunds = new Map();
+  for (const r of ops) {
+    if (!r.op_date || r.period || am.get(r.article_id)?.kind !== 'income' || !/возврат/i.test(r.comment)) continue;
+    const ref = /п\/п\s*№\s*(\d+)\s+от\s+(\d{2})\.(\d{2})\.(\d{4})/i.exec(r.comment);
+    if (!ref) continue;
+    const [, number, day, month, year] = ref;
+    const matches = payments.filter(p => same(p, r) && p.account_id === r.account_id &&
+      p.op_date === year + '-' + month + '-' + day && p.op_date <= r.op_date &&
+      /п\/п\s*№\s*(\d+)/i.exec(p.comment)?.[1] === number && /возврат/i.test(p.comment));
+    if (matches.length !== 1) continue;
+    const p = matches[0];
+    if (!refunds.has(p)) refunds.set(p, []);
+    refunds.get(p).push(r);
+  }
+  for (const [p, rows] of refunds) {
+    if (used.has(p.id)) { done.delete(p); continue; }
+    if (rows.length === 1 && cents(rows[0]) === cents(p)) {
+      done.add(p);
+      done.add(rows[0]);
+    }
+  }
+  return done;
+}
+
 // Контроль данных: что может исказить отчёты
 export function checks(ops, arts) {
   const am = artMap(arts), out = [];
+  const reconciled = reconciledPayments(ops, am);
   for (const o of ops) {
     const a = am.get(o.article_id); if (!a) continue;
-    if (a.opu_group && !o.period) out.push({ op: o, issue: 'Нет периода: операция не попадёт в ОПУ' });
+    if (a.opu_group && !o.period && !reconciled.has(o)) out.push({ op: o, issue: 'Нет периода: операция не попадёт в ОПУ' });
     if (!a.opu_group && o.period) out.push({ op: o, issue: 'Статья вне ОПУ, период не учитывается' });
     if (a.dds_section === 'internal' && !o.op_date) out.push({ op: o, issue: 'Перемещение без даты' });
   }

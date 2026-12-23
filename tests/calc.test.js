@@ -12,6 +12,28 @@ const arts = [
 ];
 const objects = [{ id: 1, name: 'Лесная' }, { id: 2, name: 'Борк' }, { id: 9, name: 'Все объекты', is_common: true }];
 const accounts = [{ id: 1, name: 'ИП', opening_balance: 1000, opening_date: '2026-01-01', active: true }, { id: 2, name: 'ООО', opening_balance: 500, opening_date: '2026-01-01', active: true }];
+
+test('Начисления закрывают только связанные платежи на полную сумму', () => {
+  const p = {id:11, branch_id:1, object_id:1, article_id:2, op_date:'2026-11-10', amount:50};
+  const q = {...p, id:12, amount:18};
+  const a = {...p, id:13, op_date:null, period:'2026-08-01', amount:34, comment:'(проводки 11 и 12)'};
+  const b = {...a, id:14, period:'2026-09-01'};
+  assert.deepEqual(checks([p,q,a,b], arts), []);
+  for (const change of [{amount:33.99},{object_id:2},{branch_id:2},{article_id:3},{comment:''}])
+    assert.equal(checks([p,q,a,{...b,...change}], arts).length, 2);
+  assert.equal(checks([p,q,a,b,b], arts).length, 2);
+  assert.deepEqual(checks([p,{...a,comment:'(операция 11)',amount:50}], arts), []);
+});
+
+test('Возврат требует однозначной пары с верными реквизитами и суммой', () => {
+  const p = {id:15, branch_id:1, object_id:1, account_id:2, article_id:2, op_date:'2026-12-01', amount:15, comment:'п/п №187. Возврат 02.12'};
+  const r = {...p, id:16, article_id:1, op_date:'2026-12-02', comment:'Возврат платежа по п/п №187 от 01.12.2026'};
+  assert.deepEqual(checks([p,r], arts), []);
+  for (const change of [{amount:14.99},{account_id:1},{branch_id:2},{comment:'Возврат по п/п №18 от 01.12.2026'}])
+    assert.equal(checks([p,{...r,...change}], arts).length, 2);
+  assert.equal(checks([p,r,{...r,id:17}], arts).length, 3);
+  assert.equal(checks([p], arts).length, 1);
+});
 let n = 0;
 const op = (o) => ({ id: ++n, op_date: null, account_id: null, period: null, ...o });
 const ops = [
@@ -93,7 +115,10 @@ test('Рентабельность по объектам, общие расхо�
   const l = p.rows.find(r => r.name === 'Лесная'), b = p.rows.find(r => r.name === 'Борк');
   assert.equal(l.revenue, 1200); assert.equal(l.direct, 400); assert.equal(l.profit, 800); assert.equal(l.rentab, 66.67);
   assert.equal(b.revenue, 900); assert.equal(b.profit, 900); assert.equal(b.rentab, 100);
-  assert.equal(p.common.profit, -100); assert.equal(p.common.rentab, null);
+  assert.equal(p.common.expenses, 100);
+  for (const key of ['margin','profit','rentab']) assert.ok(!(key in p.common));
+  assert.equal(p.subtotal.profit, 1700);
+  assert.equal(p.subtotal.profit - p.common.expenses, p.total.profit);
   assert.equal(p.total.profit, 1600);
   assert.equal(p.total.profit, row(opuReport(base), 'Чистая прибыль').total);
 });

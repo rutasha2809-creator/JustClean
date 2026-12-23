@@ -25,7 +25,14 @@ echo.
 
 :STEP1
 echo [1 из 3] Проверяю, есть ли новые правки...
-git add -A
+git fetch origin main
+if errorlevel 1 goto NOREPO
+git merge-base --is-ancestor origin/main HEAD
+if errorlevel 1 goto DIVERGED
+git add -u
+if errorlevel 1 goto COMMITFAIL
+git add -- js/*.js css/*.css
+if errorlevel 1 goto COMMITFAIL
 
 git diff --cached --quiet
 if errorlevel 1 goto COMMIT
@@ -41,7 +48,7 @@ echo          Правки сохранены.
 echo.
 echo [2 из 3] Будет отправлено на GitHub:
 git log --oneline origin/main..HEAD 2>nul
-git diff --quiet origin/main HEAD 2>nul
+git merge-base --is-ancestor HEAD origin/main
 if not errorlevel 1 goto NOTHING
 
 echo.
@@ -55,7 +62,7 @@ echo    ГОТОВО
 echo ==================================================
 echo.
 echo Сайт обновится через 1-2 минуты:
-echo https://rutasha2809-creator.github.io/justclean/
+echo https://rutasha2809-creator.github.io/JustClean/
 echo.
 echo Если изменения не видно - обновите страницу
 echo сочетанием клавиш Ctrl и F5.
@@ -70,6 +77,13 @@ echo.
 pause
 exit /b 0
 
+:DIVERGED
+echo На GitHub есть изменения, которых нет в этой папке.
+echo Публикация остановлена. Локальные файлы сохранены.
+echo Перед отправкой нужно объединить версии.
+pause
+exit /b 1
+
 :NOREPO
 echo.
 echo ОШИБКА: не удалось связаться с GitHub.
@@ -81,7 +95,7 @@ exit /b 1
 :COMMITFAIL
 echo.
 echo ОШИБКА: не удалось сохранить правки.
-echo Скопируйте текст выше и покажите его Claude.
+echo Скопируйте текст выше и пришлите его в чат.
 echo.
 pause
 exit /b 1
@@ -96,9 +110,9 @@ echo Возможные причины:
 echo  - нет интернета;
 echo  - GitHub запросил логин или пароль;
 echo  - кто-то менял файлы на GitHub - тогда сначала
-echo    выполните: git pull
+echo    нужно сверить версии
 echo.
-echo Скопируйте текст выше и покажите его Claude.
+echo Скопируйте текст выше и пришлите его в чат.
 echo.
 pause
 exit /b 1

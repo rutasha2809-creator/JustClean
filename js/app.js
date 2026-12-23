@@ -17,7 +17,7 @@ const parseAmount = v => { const x = Number(String(v).replace(/\s/g, '').replace
 const S = {
   user: null, role: null, tab: 'ops', refTab: 'objects',
   objects: [], accounts: [], articles: [], ops: [], planned: [], members: [], branches: [], owners: [], branch: '',
-  f: { month: '', object: '', account: '', article: '', q: '', limit: 200 },
+  f: { month: '', objects: [], account: '', article: '', q: '', limit: 200 },
   rep: { from: `${new Date().getFullYear()}-01`, to: ym(todayStr()), object: '', mode: 'months' },
   prof: { from: `${new Date().getFullYear()}-01`, to: ym(todayStr()) },
   cal: calDefaults(),
@@ -137,7 +137,7 @@ function render() {
     <main>${XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
   document.querySelectorAll('nav [data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
   $('#out').onclick = async () => { await api.signOut(); S.user = null; renderLogin(); };
-  $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { object: '', account: '', limit: 200 }); S.rep.object = ''; render(); };
+  $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { objects: [], account: '', limit: 200 }); S.rep.object = ''; render(); };
   $('#xls') && ($('#xls').onclick = exportXls);
   ({ ops: bindOps, dds: bindRep, opu: bindRep, prof: bindProf, own: bindOwn, cons: bindCons, cal: bindCal, ref: bindRef }[S.tab])();
 }
@@ -156,7 +156,8 @@ function xlsMeta() {
   if (S.tab === 'cal') { m.push('Период: ' + (S.cal.view === 'days' ? monthLabel(S.cal.month) + ', по дням' : perLabel(S.cal.from, S.cal.to) + ', по месяцам') + (S.cal.object ? ', объект: ' + objName(+S.cal.object) : '')); m.push('Прошедшие даты по факту, будущие по плану; сегодня ' + fmtDate(todayStr())); }
   if (S.tab === 'ops') {
     const f = S.f, parts = [];
-    if (f.month) parts.push('месяц ' + monthLabel(f.month)); if (f.object) parts.push('объект ' + objName(+f.object));
+    if (f.month) parts.push('месяц ' + monthLabel(f.month));
+    if (f.objects?.length) parts.push('объекты: ' + f.objects.map(objName).join(', '));
     if (f.account) parts.push('счёт ' + accName(+f.account)); if (f.article) parts.push('статья ' + artName(+f.article)); if (f.q.trim()) parts.push('поиск «' + f.q.trim() + '»');
     m.push('Отбор: ' + (parts.join(', ') || 'все операции'));
   }
@@ -164,11 +165,11 @@ function xlsMeta() {
   return m;
 }
 function opsRows() {
-  const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Комментарий', 'Сумма'];
+  const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
   const toDate = d => (d ? new Date(d + 'T00:00:00') : '');
   return [head, ...filteredOps().map(o => {
     const a = byId(S.articles, o.article_id), b = byId(S.objects, o.object_id);
-    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', o.comment || '', { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }];
+    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', o.comment || '', { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
   })];
 }
 let xlsBusy = false;
@@ -190,7 +191,7 @@ function filteredOps() {
   const f = S.f, q = f.q.trim().toLowerCase();
   return sOps().filter(o => {
     if (f.month && ym(o.op_date) !== f.month && ym(o.period) !== f.month) return false;
-    if (f.object && String(o.object_id) !== f.object) return false;
+    if (f.objects?.length && !f.objects.includes(o.object_id)) return false;
     if (f.account && String(o.account_id) !== f.account) return false;
     if (f.article && String(o.article_id) !== f.article) return false;
     if (q && !`${o.counterparty || ''} ${o.comment || ''}`.toLowerCase().includes(q)) return false;
@@ -204,7 +205,7 @@ function viewOps() {
   list.forEach(o => { const a = byId(S.articles, o.article_id); if (!o.op_date || a.dds_section === 'internal') return; a.kind === 'income' ? (inc += Number(o.amount)) : (exp += Number(o.amount)); });
   return `<div class="card"><div class="toolbar">
     <label>Месяц<select id="f-month"><option value="">Все</option>${months.map(m => `<option value="${m}" ${S.f.month === m ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label>
-    <label>Объект<select id="f-object">${opt(sObjects(), S.f.object, o => o.name + sfx(o), 'Все')}</select></label>
+    <label>Объекты<button class="btn" id="f-object" type="button" aria-haspopup="dialog" style="max-width:290px;white-space:normal">${esc(S.f.objects.map(objName).join(', ') || 'Все объекты')} ▾</button></label>
     <label>Счёт<select id="f-account">${opt(sAccounts(), S.f.account, o => o.name + sfx(o), 'Все')}</select></label>
     <label>Статья<select id="f-article">${opt(S.articles, S.f.article, undefined, 'Все')}</select></label>
     <label>Поиск<input id="f-q" value="${esc(S.f.q)}" placeholder="контрагент, комментарий"></label>
@@ -216,10 +217,26 @@ function viewOps() {
     </tbody></table></div>${list.length > S.f.limit ? '<p><button class="btn" id="more">Показать ещё</button></p>' : ''}
     ${issues.length ? `<details style="margin-top:12px"><summary>Что требует внимания (${issues.length})</summary><ul>${issues.slice(0, 50).map(i => `<li>${fmtDate(i.op.op_date) || monthLabel(ym(i.op.period))}, ${esc(artName(i.op.article_id))}, ${fmt(Number(i.op.amount))}: ${esc(i.issue)} <button class="link" data-edit="${i.op.id}">Открыть</button></li>`).join('')}</ul></details>` : ''}</div>`;
 }
+function pickObjects() {
+  const m = openModal(`<h3>Выберите один или несколько объектов</h3>
+    ${sObjects().map(o => `<label style="display:block;padding:7px;cursor:pointer"><input type="checkbox" value="${o.id}" ${S.f.objects.includes(o.id) ? 'checked' : ''}> ${esc(objName(o.id))}</label>`).join('')}
+    <div class="actions"><button class="btn" data-all>Все объекты</button><button class="btn" data-cancel>Отмена</button><button class="btn primary" data-apply>Применить</button></div>`);
+  const apply = ids => {
+    S.f.objects = ids;
+    S.f.limit = 200;
+    closeModal();
+    render();
+    $('#f-object').focus();
+  };
+  m.querySelector('[data-all]').onclick = () => apply([]);
+  m.querySelector('[data-cancel]').onclick = closeModal;
+  m.querySelector('[data-apply]').onclick = () => apply(Array.from(m.querySelectorAll('input:checked'), el => Number(el.value)));
+}
 function bindOps() {
   if ($('#bank-import')) $('#bank-import').onclick = openBankImport;
   const set = (id, k) => { const el = $(id); el.onchange = el.oninput = () => { S.f[k] = el.value; S.f.limit = 200; const pos = el.selectionStart; render(); const n = $(id); if (k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch { } } }; };
-  set('#f-month', 'month'); set('#f-object', 'object'); set('#f-account', 'account'); set('#f-article', 'article'); set('#f-q', 'q');
+  $('#f-object').onclick = pickObjects;
+  set('#f-month', 'month'); set('#f-account', 'account'); set('#f-article', 'article'); set('#f-q', 'q');
   $('#more') && ($('#more').onclick = () => { S.f.limit += 200; render(); });
   $('#add-op') && ($('#add-op').onclick = () => openOpForm(null));
   document.querySelectorAll('[data-edit]').forEach(b => (b.onclick = () => openOpForm(byId(S.ops, +b.dataset.edit))));
@@ -434,7 +451,21 @@ function viewProf() {
   const row = (r, cls = '') => `<tr class="${cls}"><td>${esc(r.name)}</td><td class="num">${fmt(r.revenue)}</td><td class="num">${fmt(r.direct)}</td><td class="num ${r.margin < 0 ? 'neg' : ''}">${r.common ? "—" : fmt(r.margin)}</td><td class="num">${fmt(r.adm)}</td><td class="num">${fmt(r.com)}</td><td class="num">${fmt(r.agent)}</td><td class="num ${r.tax < 0 ? 'neg' : ''}">${fmt(r.tax)}</td><td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${fmt(r.profit)}</td><td class="num ${r.rentab < 0 ? 'neg' : ''}">${r.rentab == null ? '' : fmt(r.rentab) + '%'}</td></tr>`;
   return `<div class="card"><h3 style="margin-top:0">Рентабельность по объектам</h3><div class="toolbar"><label>С<input type="month" id="p-from" value="${p.from}"></label><label>По<input type="month" id="p-to" value="${p.to}"></label></div>
   <div class="tablewrap"><table><thead><tr><th>Объект</th><th class="num">Выручка</th><th class="num">Прямые расходы</th><th class="num">Маржа</th><th class="num">Административные</th><th class="num">Реклама и маркетинг</th><th class="num">Агентские</th><th class="num">Налоги и прочее</th><th class="num">Прибыль</th><th class="num">Рентабельность</th></tr></thead><tbody>
-  ${d.rows.sort((a, b) => b.profit - a.profit).map(r => row(r)).join('')}${d.common ? row(d.common) : ''}${row(d.total, 'total')}</tbody></table></div></div>`;
+  ${d.rows.sort((a, b) => b.profit - a.profit).map(r => row(r)).join('')}${row(d.subtotal, 'total')}</tbody></table></div>
+  <p>Прибыль и рентабельность объектов показаны до вычета общих расходов.</p></div>
+  <div class="card"><h3>Итог по ${multi() ? 'всем филиалам' : 'филиалу'}</h3>
+  <table><tbody>
+  <tr><td>Прибыль объектов</td><td class="num">${fmt(d.subtotal.profit)}</td></tr>
+  ${d.common?.revenue ? `<tr><td>Выручка без привязки к объекту</td><td class="num">${fmt(d.common.revenue)}</td></tr>` : ''}
+  ${d.common ? `<tr><td>Общие расходы</td><td class="num">${fmt(d.common.expenses)}</td></tr>` : ''}
+  <tr class="total"><td>Чистая прибыль</td><td class="num ${d.total.profit < 0 ? 'neg' : ''}">${fmt(d.total.profit)}</td></tr>
+  <tr class="total"><td>Рентабельность</td><td class="num">${d.total.rentab == null ? '—' : fmt(d.total.rentab) + '%'}</td></tr>
+  </tbody></table></div>
+  ${d.common ? `<div class="card"><details><summary>Состав общих расходов</summary>
+  <h3>Справочно · уже учтено в чистой прибыли</h3>
+  <table><tbody>${[['direct','Прямые расходы без объекта'],['adm','Административные расходы'],['com','Реклама и маркетинг'],['agent','Агентские'],['tax','Налоги и прочее']]
+    .filter(([k]) => d.common[k]).map(([k,label]) => `<tr><td>${label}</td><td class="num">${fmt(d.common[k])}</td></tr>`).join('')}
+  </tbody></table></details></div>` : ''}`;
 }
 function bindProf() { ['from', 'to'].forEach(k => ($('#p-' + k).onchange = () => { S.prof[k] = $('#p-' + k).value; render(); })); }
 
