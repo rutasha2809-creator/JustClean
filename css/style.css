@@ -29,6 +29,18 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;white
 th{background:var(--bg);color:var(--muted);font-weight:600;font-size:12px;position:sticky;top:0}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 td.wrap{white-space:normal;min-width:160px}
+.ops-grid{table-layout:fixed;min-width:1040px}
+.ops-grid th,.ops-grid td{white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:9px 6px;font-size:13px;line-height:1.4}
+.ops-grid th:first-child{width:9%}
+.ops-grid th:nth-child(2){width:12%}
+.ops-grid th:nth-child(3){width:8%}
+.ops-grid th:nth-child(4){width:12%}
+.ops-grid th:nth-child(5){width:20%}
+.ops-grid th:nth-child(6){width:13%}
+.ops-grid th:nth-child(8){width:10%}
+.ops-grid th:last-child{width:8%}
+.ops-grid td:last-child button{display:block;font-size:12px;padding:3px 0}
+.ops-grid td:nth-child(5),.ops-grid td:nth-child(7){white-space:pre-line}
 .neg{color:var(--red)}.pos{color:var(--green)}
 .rep td:first-child,.rep th:first-child{position:sticky;left:0;background:var(--card);min-width:260px;z-index:1}
 .rep th:first-child{background:var(--bg)}

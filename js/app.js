@@ -17,7 +17,7 @@ const parseAmount = v => { const x = Number(String(v).replace(/\s/g, '').replace
 const S = {
   user: null, role: null, tab: 'ops', refTab: 'objects',
   objects: [], accounts: [], articles: [], ops: [], planned: [], members: [], branches: [], owners: [], branch: '',
-  f: { month: '', objects: [], account: '', article: '', q: '', limit: 200 },
+  f: { month: '', basis: 'both', objects: [], account: '', article: '', q: '', limit: 200 },
   rep: { from: `${new Date().getFullYear()}-01`, to: ym(todayStr()), object: '', mode: 'months' },
   prof: { from: `${new Date().getFullYear()}-01`, to: ym(todayStr()) },
   cal: calDefaults(),
@@ -156,7 +156,7 @@ function xlsMeta() {
   if (S.tab === 'cal') { m.push('Период: ' + (S.cal.view === 'days' ? monthLabel(S.cal.month) + ', по дням' : perLabel(S.cal.from, S.cal.to) + ', по месяцам') + (S.cal.object ? ', объект: ' + objName(+S.cal.object) : '')); m.push('Прошедшие даты по факту, будущие по плану; сегодня ' + fmtDate(todayStr())); }
   if (S.tab === 'ops') {
     const f = S.f, parts = [];
-    if (f.month) parts.push('месяц ' + monthLabel(f.month));
+    if (f.month) parts.push((f.basis === 'paid' ? 'дата оплаты ' : f.basis === 'period' ? 'период ОПУ ' : 'оплата или ОПУ ') + monthLabel(f.month));
     if (f.objects?.length) parts.push('объекты: ' + f.objects.map(objName).join(', '));
     if (f.account) parts.push('счёт ' + accName(+f.account)); if (f.article) parts.push('статья ' + artName(+f.article)); if (f.q.trim()) parts.push('поиск «' + f.q.trim() + '»');
     m.push('Отбор: ' + (parts.join(', ') || 'все операции'));
@@ -164,12 +164,26 @@ function xlsMeta() {
   m.push('Выгружено ' + fmtDate(todayStr()));
   return m;
 }
+// Keep payment details in labelled lines of the existing text field for older clients.
+function paymentDetails(text) {
+  const match = /^(?:(.*?)\r?\n)?Документ-основание: ([^\r\n]*)\r?\nНазначение платежа: ([\s\S]*)$/s.exec(text || '');
+  return match ? { note: match[1] || '', doc: match[2], purpose: match[3] } : { note: text || '', doc: '', purpose: '' };
+}
+function paymentText(note, doc, purpose) {
+  if (!doc && !purpose) return note || null;
+  return (note ? note + '\n' : '') + 'Документ-основание: ' + doc + '\nНазначение платежа: ' + purpose;
+}
+function bankDocument(purpose) {
+  return Array.from(purpose.matchAll(/(УПД|сч[её]т(?:у|а)?(?: на оплату)?|договор[ау]?|акт[ау]?)\s*(?:№|N)\s*([^\s,;]+)(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}))?/gi),
+    ([, type, number, date]) => (/^сч/i.test(type) ? 'Счёт' : /^дог/i.test(type) ? 'Договор' : /^акт/i.test(type) ? 'Акт' : 'УПД') + ' №' + number + (date ? ' от ' + date : '')).join('; ');
+}
 function opsRows() {
-  const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
+  const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Назначение платежа', 'Документ-основание', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
   const toDate = d => (d ? new Date(d + 'T00:00:00') : '');
   return [head, ...filteredOps().map(o => {
     const a = byId(S.articles, o.article_id), b = byId(S.objects, o.object_id);
-    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', o.comment || '', { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
+    const details = paymentDetails(o.comment);
+    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', details.purpose, details.doc, details.note, { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
   })];
 }
 let xlsBusy = false;
@@ -190,7 +204,7 @@ async function exportXls() {
 function filteredOps() {
   const f = S.f, q = f.q.trim().toLowerCase();
   return sOps().filter(o => {
-    if (f.month && ym(o.op_date) !== f.month && ym(o.period) !== f.month) return false;
+    if (f.month && !((f.basis !== 'period' && ym(o.op_date) === f.month) || (f.basis !== 'paid' && ym(o.period) === f.month))) return false;
     if (f.objects?.length && !f.objects.includes(o.object_id)) return false;
     if (f.account && String(o.account_id) !== f.account) return false;
     if (f.article && String(o.article_id) !== f.article) return false;
@@ -205,15 +219,16 @@ function viewOps() {
   list.forEach(o => { const a = byId(S.articles, o.article_id); if (!o.op_date || a.dds_section === 'internal') return; a.kind === 'income' ? (inc += Number(o.amount)) : (exp += Number(o.amount)); });
   return `<div class="card"><div class="toolbar">
     <label>Месяц<select id="f-month"><option value="">Все</option>${months.map(m => `<option value="${m}" ${S.f.month === m ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label>
+    <label>Отбор месяца<select id="f-basis">${[['both','Оплата или ОПУ'],['paid','Дата оплаты'],['period','Период ОПУ']].map(([key,title]) => `<option value="${key}" ${key === S.f.basis ? 'selected' : ''}>${title}</option>`).join('')}</select></label>
     <label>Объекты<button class="btn" id="f-object" type="button" aria-haspopup="dialog" style="max-width:290px;white-space:normal">${esc(S.f.objects.map(objName).join(', ') || 'Все объекты')} ▾</button></label>
     <label>Счёт<select id="f-account">${opt(sAccounts(), S.f.account, o => o.name + sfx(o), 'Все')}</select></label>
     <label>Статья<select id="f-article">${opt(S.articles, S.f.article, undefined, 'Все')}</select></label>
-    <label>Поиск<input id="f-q" value="${esc(S.f.q)}" placeholder="контрагент, комментарий"></label>
+    <label>Поиск<input id="f-q" value="${esc(S.f.q)}" placeholder="контрагент, документ, текст"></label>
     <span class="spacer"></span>${isEditor() ? '<button class="btn" id="bank-import">Загрузить выписку</button><button class="btn primary" id="add-op">Добавить операцию</button>' : ''}</div>
     <div class="summary"><span>Записей: <b>${list.length}</b></span><span>Поступления: <b class="pos">${fmt(r2(inc))}</b></span><span>Платежи: <b class="neg">${fmt(r2(exp))}</b></span>
     ${issues.length ? `<span class="badge warn">Требуют внимания: ${issues.length}</span>` : ''}${imb !== 0 ? `<span class="badge warn">Перемещения не сходятся на ${fmt(imb)}</span>` : ''}</div>
-    <div class="tablewrap"><table><thead><tr><th>Дата оплаты</th><th>Период</th><th>Счёт</th><th>Статья</th><th>Объект</th><th>Контрагент</th><th>Комментарий</th><th class="num">Сумма</th><th></th></tr></thead><tbody>
-    ${list.slice(0, S.f.limit).map(o => { const a = byId(S.articles, o.article_id); return `<tr><td>${fmtDate(o.op_date) || '<span class="muted">начисление</span>'}</td><td>${o.period ? monthLabel(ym(o.period)) : ''}</td><td>${esc(accName(o.account_id))}</td><td>${esc(a.name)}</td><td>${esc(objName(o.object_id))}</td><td>${esc(o.counterparty)}</td><td class="wrap">${esc(o.comment)}</td><td class="num ${a.kind === 'income' ? 'pos' : 'neg'}">${a.kind === 'income' ? '' : '-'}${fmt(Number(o.amount))}</td><td>${isEditor() ? `<button class="link" data-edit="${o.id}">Изменить</button><button class="link danger" data-del="${o.id}">Удалить</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="muted">Операций нет</td></tr>'}
+    <div class="tablewrap"><table class="ops-grid"><thead><tr><th>Дата оплаты<br>Период ОПУ</th><th>Счёт<br>Статья</th><th>Объект</th><th>Контрагент</th><th>Назначение платежа</th><th>Документ-основание</th><th>Комментарий</th><th class="num">Сумма, ₽</th><th></th></tr></thead><tbody>
+    ${list.slice(0, S.f.limit).map(o => { const a = byId(S.articles, o.article_id), details = paymentDetails(o.comment); return `<tr><td>${fmtDate(o.op_date) || '<span class="muted">начисление</span>'}<br><span class="muted">${o.period ? monthLabel(ym(o.period)) : '—'}</span></td><td>${esc(accName(o.account_id))}<br><span class="muted">${esc(a.name)}</span></td><td>${esc(objName(o.object_id))}</td><td>${esc(o.counterparty) || "—"}</td><td>${esc(details.purpose) || "—"}</td><td>${esc(details.doc) || "—"}</td><td>${esc(details.note) || "—"}</td><td class="num ${a.kind === 'income' ? 'pos' : 'neg'}">${a.kind === 'income' ? '' : '-'}${fmt(Number(o.amount))}</td><td>${isEditor() ? `<button class="link" data-edit="${o.id}">Изменить</button><button class="link danger" data-del="${o.id}">Удалить</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="9" class="muted">Операций нет</td></tr>'}
     </tbody></table></div>${list.length > S.f.limit ? '<p><button class="btn" id="more">Показать ещё</button></p>' : ''}
     ${issues.length ? `<details style="margin-top:12px"><summary>Что требует внимания (${issues.length})</summary><ul>${issues.slice(0, 50).map(i => `<li>${fmtDate(i.op.op_date) || monthLabel(ym(i.op.period))}, ${esc(artName(i.op.article_id))}, ${fmt(Number(i.op.amount))}: ${esc(i.issue)} <button class="link" data-edit="${i.op.id}">Открыть</button></li>`).join('')}</ul></details>` : ''}</div>`;
 }
@@ -236,7 +251,7 @@ function bindOps() {
   if ($('#bank-import')) $('#bank-import').onclick = openBankImport;
   const set = (id, k) => { const el = $(id); el.onchange = el.oninput = () => { S.f[k] = el.value; S.f.limit = 200; const pos = el.selectionStart; render(); const n = $(id); if (k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch { } } }; };
   $('#f-object').onclick = pickObjects;
-  set('#f-month', 'month'); set('#f-account', 'account'); set('#f-article', 'article'); set('#f-q', 'q');
+  set('#f-month', 'month'); set('#f-basis', 'basis'); set('#f-account', 'account'); set('#f-article', 'article'); set('#f-q', 'q');
   $('#more') && ($('#more').onclick = () => { S.f.limit += 200; render(); });
   $('#add-op') && ($('#add-op').onclick = () => openOpForm(null));
   document.querySelectorAll('[data-edit]').forEach(b => (b.onclick = () => openOpForm(byId(S.ops, +b.dataset.edit))));
@@ -257,6 +272,7 @@ function openOpForm(op, preset = null, afterSave = null) {
   const init = op || { op_date: p.op_date ?? lastPreset.op_date ?? todayStr(), account_id: p.account_id ?? lastPreset.account_id ?? '', article_id: p.article_id ?? '', object_id: p.object_id ?? lastPreset.object_id ?? '', period: p.period ?? null, amount: p.amount ?? '', counterparty: p.counterparty ?? '', comment: p.comment ?? '' };
   let mode = op && !op.op_date ? 'accrual' : 'pay';
   let periodTouched = !!op && !!op.period;
+  const details = paymentDetails(init.comment);
   const m = openModal(`<h3>${isNew ? 'Новая операция' : 'Изменить операцию'}</h3><div class="form">
     <div class="full seg"><label><input type="radio" name="mode" value="pay"> Оплата</label><label><input type="radio" name="mode" value="accrual"> Начисление без оплаты</label></div>
     ${branchField('o-br', brInit, !isNew)}
@@ -267,7 +283,9 @@ function openOpForm(op, preset = null, afterSave = null) {
     <label>Период (месяц)<input type="month" id="o-per" value="${init.period ? ym(init.period) : ''}"></label>
     <label>Сумма<input id="o-amt" inputmode="decimal" value="${init.amount === '' ? '' : String(init.amount).replace('.', ',')}"></label>
     <label>Контрагент<input id="o-cp" value="${esc(init.counterparty)}"></label>
-    <label class="full">Комментарий<textarea id="o-cm" rows="2">${esc(init.comment)}</textarea></label>
+    <label class="full">Назначение платежа<textarea id="o-purpose" rows="3">${esc(details.purpose)}</textarea></label>
+    <label class="full">Документ-основание<input id="o-doc" placeholder="Счёт, договор, акт или УПД, номер и дата" value="${esc(details.doc)}"></label>
+    <label class="full">Комментарий<textarea id="o-cm" rows="2">${esc(details.note)}</textarea></label>
     <div class="err" id="o-err"></div></div>
     <div class="actions"><button class="btn" data-cancel>Отмена</button>${isNew ? '<button class="btn" data-more>Сохранить и добавить ещё</button>' : ''}<button class="btn primary" data-save>Сохранить</button></div>`);
   const artSel = () => {
@@ -301,7 +319,7 @@ function openOpForm(op, preset = null, afterSave = null) {
     if (mode === 'accrual' && !per) return err('Укажите период начисления');
     if (!(amount > 0)) return err('Введите сумму больше нуля');
     $('#o-err', m).textContent = '';
-    return { branch_id: +$('#o-br', m).value, op_date: mode === 'pay' ? date : null, account_id: mode === 'pay' ? acc : null, article_id, object_id, period: a.opu_group && per ? per + '-01' : null, amount: r2(amount), counterparty: $('#o-cp', m).value.trim() || null, comment: $('#o-cm', m).value.trim() || null };
+    return { branch_id: +$('#o-br', m).value, op_date: mode === 'pay' ? date : null, account_id: mode === 'pay' ? acc : null, article_id, object_id, period: a.opu_group && per ? per + '-01' : null, amount: r2(amount), counterparty: $('#o-cp', m).value.trim() || null, comment: paymentText($('#o-cm', m).value.trim(), $('#o-doc', m).value.trim(), $('#o-purpose', m).value.trim()) };
   };
   const save = again => async () => {
     const row = collect(); if (!row) return;
@@ -821,7 +839,7 @@ function openBankImport() {
           event.preventDefault();
           const entries = [...form.querySelectorAll('[data-index]:checked')].map(check=>{
             const f=check.closest('fieldset'), item=statement.items[+check.dataset.index], per=f.querySelector('[data-period]');
-            return {op_date:item.date,period:!per.disabled && per.value?per.value+'-01':null,bank_key:item.key,amount:item.amount,article_id:+f.querySelector('[data-art]').value,object_id:+f.querySelector('[data-obj]').value,counterparty:item.counterparty,comment:item.comment};
+            return {op_date:item.date,period:!per.disabled && per.value?per.value+'-01':null,bank_key:item.key,amount:item.amount,article_id:+f.querySelector('[data-art]').value,object_id:+f.querySelector('[data-obj]').value,counterparty:item.counterparty,comment:paymentText("",bankDocument(item.comment),item.comment)};
           });
           selector.disabled=input.disabled=true;
           let added;
