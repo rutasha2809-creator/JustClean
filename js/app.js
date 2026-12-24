@@ -517,6 +517,18 @@ function bindOwn() {
   }
 }
 
+// Только заказ ООО «Здоровье» (20) филиала Журавского (3).
+function reportOwners(branch) {
+  const owners = S.owners.filter(w => w.branch_id === branch.id && w.active);
+  if (branch.id !== 3 || !S.objects.some(o => o.branch_id === 3 && o.id === 20)) return owners;
+  const partner = owners.find(w => w.name === 'Андрей') || {
+    name: 'Андрей', share: 0,
+    dividend_article_id: S.articles.find(a => a.name === 'Дивиденды Андрей')?.id,
+    contribution_article_id: S.articles.find(a => a.name === 'Вложения собственных средств Андрей')?.id
+  };
+  return [...owners.filter(w => w.name !== 'Андрей'), partner];
+}
+
 function viewOwn() {
   const from = S.cons.from, to = S.cons.to < from ? from : S.cons.to;
   const cols = monthList(from, to);
@@ -534,7 +546,9 @@ function viewOwn() {
     const sum = (list, test) => r2(list.filter(o => test(articles.get(o.article_id), o)).reduce((n,o) => n + Number(o.amount), 0));
     const tax = a => a?.kind === 'expense' && (a.opu_group === 'Налоги' || /налог|взнос/i.test(a.name));
     const results = cols.map(month => {
-      const result = profitability({ops, arts:S.articles, objects, from:month, to:month}).total;
+      const report = profitability({ops, arts:S.articles, objects, from:month, to:month});
+      const result = report.total;
+      result.healthProfit = report.rows.find(row => row.id === 20)?.profit ?? 0;
       const charges = sum(ops.filter(o => ym(o.period) === month), a => a?.opu_group === 'Налоги' && a.kind === 'expense');
       return {...result, charges, otherNet:r2(charges-result.tax), received:sum(paid(month), a => a?.opu_group === 'Выручка' && a.kind === 'income'), taxesPaid:sum(paid(month), tax)};
     });
@@ -561,7 +575,8 @@ function viewOwn() {
     metric('Прочие доходы за вычетом расходов','otherNet');
     const profit = metric('Чистая прибыль','profit','total');
     rate('Рентабельность по чистой прибыли','profit',profit);
-    const owners = S.owners.filter(w => w.branch_id === b.id && w.active);
+    const owners = reportOwners(b);
+    const splitHealth = b.id === 3 && objects.some(o => o.id === 20);
     const allocated = cols.map(() => 0);
     const full = r2(owners.reduce((n,w) => n + Number(w.share),0)) === 100;
     const money = n => (n === 0 ? '0' : fmt(n)) + ' ₽';
@@ -572,6 +587,13 @@ function viewOwn() {
       const investments = amounts(w.contribution_article_id);
       const returned = refunds('Возврат вложений');
       const shares = results.map((r,i) => {
+        if (splitHealth) {
+          const sergey = r2(r.profit / 2);
+          const andrey = r2(r.healthProfit / 4);
+          if (w.name === 'Сергей') return sergey;
+          if (w.name === 'Андрей') return andrey;
+          if (w.name === 'Роман') return r2(r.profit - sergey - andrey);
+        }
         const value = full && index === owners.length-1 ? r2(r.profit-allocated[i]) : r2(r.profit*Number(w.share)/100);
         allocated[i] += value;
         return value;
@@ -591,8 +613,11 @@ function viewOwn() {
         return `<div class="tablewrap"><table><thead><tr><th>Месяц</th>${head}</tr></thead>
           <tbody>${body}<tr class="total"><td>Итого</td>${cells(series.map(total))}</tr></tbody></table></div>`;
       };
+      const label = splitHealth && w.name === 'Андрей' ? '25% только по «Здоровью»'
+        : splitHealth && w.name === 'Роман' ? '25% по «Здоровью», 50% по остальным'
+        : fmt(Number(w.share)) + '% прибыли';
       return `<article class="owner-report">
-        <h3>${esc(w.name)} · ${fmt(Number(w.share))}% прибыли</h3>
+        <h3>${esc(w.name)} · ${label}</h3>
         <h4>Дивиденды</h4>
         <table><tbody>
           ${line('По доле в прибыли',total(shares))}
@@ -640,8 +665,9 @@ function consData() {
   const c = S.cons, to = c.to < c.from ? c.from : c.to, end = nextMonth01(to);
   return activeBranches().filter(b => !isOwner() || !S.branch || b.id === +S.branch).map(b => {
     const ops = businessOps().filter(o => o.branch_id === b.id), t = branchProfit(b, c.from, to);
-    const divIds = new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.dividend_article_id));
-    const owNames = [...new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.name))];
+    const recipients = [...S.owners.filter(w => w.branch_id === b.id), ...reportOwners(b)].filter(w => w.dividend_article_id);
+    const divIds = new Set(recipients.map(w => w.dividend_article_id));
+    const owNames = [...new Set(recipients.map(w => w.name))];
     const div = r2([...divIds].reduce((s, id) => s + sumOps(ops, id, c.from, to), 0) - owNames.reduce((s, n) => s + retSum(ops, 'Возврат дивидендов ' + n, c.from, to), 0));
     const accounts = S.accounts.filter(a => a.branch_id === b.id && (includeMtsensk || !/мценск/i.test(a.name)));
     const cash = isOwner()
