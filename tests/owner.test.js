@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+test('Собственник получает только сводные данные и четыре отчёта', async () => {
+  const elements = new Map(), nav = [];
+  const el = key => {
+    if (!elements.has(key)) elements.set(key, {});
+    return elements.get(key);
+  };
+  const doc = {
+    querySelector: el,
+    querySelectorAll: key => key === 'nav [data-tab]' ? nav : []
+  };
+  const data = {
+    branches: [1,2,3].map(id=>({id, name:'Филиал '+id, active:true})),
+    owners: [{branch_id:1,active:true,name:'Тест',share:50}],
+    articles: [{id:1,name:'Оплата',opu_group:'Выручка',kind:'income'}],
+    ops: [{branch_id:1,article_id:1,object_id:1,period:'2026-11-01',amount:375}],
+    objects: [{id:1,name:'Объект',branch_id:1}],cash:[]
+  };
+  let loaded = 0, raw = 0;
+  globalThis.document = doc;
+  globalThis.location = {search:'',hash:''};
+  globalThis.window = {__API__:{
+    session: async()=>({email:'owner@example.org'}),
+    register: async()=>'owner',
+    ownerReports: async()=>{loaded++;return data;},
+    load: async()=>{raw++;throw Error('raw');}
+  }};
+  for(const tab of ['own','cons','opu','prof','ops','cal','ref']) nav.push({dataset:{tab}});
+  await import('../js/app.js');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(loaded,1);
+  assert.equal(raw,0);
+  for (const link of nav) {
+    link.onclick();
+    const html = el('#app').innerHTML;
+    assert.doesNotMatch(html,/data-tab="(ops|cal|ref)"|id="xls"|data-edit|data-role|data-del/);
+    for(const key of ['own','cons','opu','prof']) assert.ok(html.includes('data-tab="'+key+'"'));
+    assert.ok(html.includes('Филиал 3'));
+    assert.ok(html.includes('собственник'));
+    assert.doesNotMatch(html,/NaN|undefined/);
+  }
+});

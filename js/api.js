@@ -15,6 +15,15 @@ export function createApi() {
     return out;
   }
   return {
+    async ownerReady() {
+      const { error } = await sb.rpc('cl_owner_reports');
+      return error?.code === '42501' && error.message === 'Требуется роль собственника';
+    },
+    async ownerReports() {
+      const { data, error } = await sb.rpc('cl_owner_reports');
+      fail(error);
+      return data;
+    },
     async importStatement(args) {
       const { data, error } = await sb.rpc('cl_import_statement', args);
       fail(error); return data;

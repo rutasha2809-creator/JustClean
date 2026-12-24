@@ -23,6 +23,7 @@ const S = {
   cal: calDefaults(),
   cons: { from: `${new Date().getFullYear()}-01`, to: ym(todayStr()) },
 };
+const isOwner = () => S.role === 'owner';
 const isEditor = () => S.role === 'editor';
 const byId = (list, id) => list.find(x => x.id === id);
 
@@ -56,11 +57,20 @@ async function run(fn, okMsg) {
 
 /* ---------- загрузка ---------- */
 async function reload() {
+  if (isOwner()) {
+    const { objects, articles, ops, branches, owners, cash } = await api.ownerReports();
+    Object.assign(S, { objects, articles, ops, branches, owners, cash, accounts: [], planned: [], members: [] });
+    if (!byId(branches, +S.branch)) S.branch = '';
+    return;
+  }
   const [objects, accounts, articles, ops, planned, branches, owners] = await Promise.all(['objects', 'accounts', 'articles', 'ops', 'planned', 'branches', 'owners'].map(t => api.load(t)));
   Object.assign(S, { objects, accounts, articles, ops, planned, branches, owners });
   if (S.branch && !byId(S.branches, +S.branch)) S.branch = '';
   S.articles.sort((a, b) => a.sort - b.sort || a.id - b.id);
-  if (isEditor()) S.members = await api.loadMembers();
+  if (isEditor()) {
+    S.members = await api.loadMembers();
+    if (!S.ownerReady) S.ownerReady = await api.ownerReady?.();
+  }
 }
 const activeArts = () => S.articles.filter(a => a.active);
 const artName = id => byId(S.articles, id)?.name || '?';
@@ -85,7 +95,11 @@ async function boot() {
   if (!s) return renderLogin();
   S.user = s;
   S.role = await api.register();
-  if (S.role === 'pending') return renderPending();
+  if (!['editor','viewer','owner'].includes(S.role)) return renderPending();
+  S.tab = isOwner() ? 'own' : 'ops';
+  S.refTab = 'objects';
+  S.members = [];
+  if (isOwner()) includeMtsensk = false;
   try { S.branch = localStorage.getItem('cl_branch') || ''; } catch { }
   try { await reload(); } catch (e) { $('#app').innerHTML = `<main><div class="card">Не удалось загрузить данные: ${esc(e.message)}</div></main>`; return; }
   render();
@@ -129,12 +143,14 @@ function renderPending() {
 /* ---------- каркас ---------- */
 const TABS = [['ops', 'Операции'], ['dds', 'ДДС'], ['opu', 'ОПУ'], ['prof', 'Рентабельность'], ['own', 'Собственники'], ['cons', 'Свод по филиалам'], ['cal', 'Платёжный календарь'], ['ref', 'Справочники']];
 function render() {
+  const tabs = isOwner() ? TABS.filter(([k]) => ['own','cons','opu','prof'].includes(k)) : TABS;
+  if (!tabs.some(([key]) => key === S.tab)) S.tab = isOwner() ? 'own' : 'ops';
   const view = { ops: viewOps, dds: viewDds, opu: viewOpu, prof: viewProf, own: viewOwn, cons: viewCons, cal: viewCal, ref: viewRef }[S.tab];
   $('#app').innerHTML = `<header><div class="bar"><span class="logo">Управленческий учёт</span>
-    <nav>${TABS.map(([k, t]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${t}</button>`).join('')}</nav>
+    <nav>${tabs.map(([k, t]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${t}</button>`).join('')}</nav>
     <select id="branch-sel" class="branchsel" title="Филиал"><option value="">Все филиалы</option>${opt(activeBranches(), S.branch)}</select>
-    <span class="who">${esc(S.user.email)} <span class="badge ${isEditor() ? '' : 'off'}">${isEditor() ? 'редактор' : 'просмотр'}</span><button class="link" id="out">Выйти</button></span></div></header>
-    <main>${XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
+    <span class="who">${esc(S.user.email)} <span class="badge ${isEditor() ? '' : 'off'}">${isEditor() ? 'редактор' : isOwner() ? 'собственник' : 'просмотр'}</span><button class="link" id="out">Выйти</button></span></div></header>
+    <main>${isOwner() ? '<p class="muted">Отчёты без Мценска. По части филиалов сверка ещё идёт.</p>' : XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
   document.querySelectorAll('nav [data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
   $('#out').onclick = async () => { await api.signOut(); S.user = null; renderLogin(); };
   $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { objects: [], account: '', limit: 200 }); S.rep.object = ''; render(); };
@@ -188,7 +204,7 @@ function opsRows() {
 }
 let xlsBusy = false;
 async function exportXls() {
-  if (xlsBusy) return; xlsBusy = true;
+  if (isOwner() || xlsBusy) return; xlsBusy = true;
   const btn = $('#xls'); btn.disabled = true; btn.textContent = 'Готовлю файл...';
   try {
     const meta = xlsMeta(), name = XLS_TABS[S.tab];
@@ -622,13 +638,15 @@ function viewOwn() {
 const nextMonth01 = k => { let [y, m] = k.split('-').map(Number); m++; if (m > 12) { m = 1; y++; } return `${y}-${String(m).padStart(2, '0')}-01`; };
 function consData() {
   const c = S.cons, to = c.to < c.from ? c.from : c.to, end = nextMonth01(to);
-  return activeBranches().map(b => {
+  return activeBranches().filter(b => !isOwner() || !S.branch || b.id === +S.branch).map(b => {
     const ops = businessOps().filter(o => o.branch_id === b.id), t = branchProfit(b, c.from, to);
     const divIds = new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.dividend_article_id));
     const owNames = [...new Set(S.owners.filter(w => w.branch_id === b.id && w.dividend_article_id).map(w => w.name))];
     const div = r2([...divIds].reduce((s, id) => s + sumOps(ops, id, c.from, to), 0) - owNames.reduce((s, n) => s + retSum(ops, 'Возврат дивидендов ' + n, c.from, to), 0));
     const accounts = S.accounts.filter(a => a.branch_id === b.id && (includeMtsensk || !/мценск/i.test(a.name)));
-    const cash = balanceAt(end, accounts, S.ops, S.articles);
+    const cash = isOwner()
+      ? r2(S.cash.filter(x => x.branch_id === b.id && x.month < end).reduce((n,x) => n + Number(x.delta), 0))
+      : balanceAt(end, accounts, S.ops, S.articles);
     return { name: b.name, revenue: t.revenue, direct: t.direct, other: t.other, profit: t.profit, rentab: t.revenue ? r2(t.profit / t.revenue * 100) : null, div, cash };
   });
 }
@@ -735,7 +753,7 @@ function viewRef() {
   const tabs = [...Object.entries(REFS).map(([k, v]) => [k, v.title]), ...(isEditor() ? [['access', 'Доступ']] : [])];
   let body;
   if (S.refTab === 'access') {
-    body = `<div class="tablewrap"><table><thead><tr><th>Email</th><th>Роль</th><th></th></tr></thead><tbody>${S.members.map(u => `<tr><td>${esc(u.email)}</td><td>${u.user_id === S.user.id ? 'редактор (вы)' : `<select data-role="${u.user_id}"><option value="pending" ${u.role === 'pending' ? 'selected' : ''}>ожидает</option><option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>просмотр</option><option value="editor" ${u.role === 'editor' ? 'selected' : ''}>редактор</option></select>`}</td><td>${u.user_id === S.user.id ? '' : `<button class="link danger" data-mdel="${u.user_id}">Убрать доступ</button>`}</td></tr>`).join('')}</tbody></table></div>`;
+    body = `<p>Собственник видит отчёты всех филиалов без журнала операций, редактирования и выгрузки Excel.</p>${S.ownerReady ? '' : '<p>Для активации роли администратору нужно выполнить <a href="sql/005_owner_reports.sql" target="_blank" rel="noopener">скрипт роли</a> в Supabase и обновить страницу.</p>'}<div class="tablewrap"><table><thead><tr><th>Email</th><th>Роль</th><th></th></tr></thead><tbody>${S.members.map(u => `<tr><td>${esc(u.email)}</td><td>${u.user_id === S.user.id ? 'редактор (вы)' : `<select data-role="${u.user_id}"><option value="pending" ${u.role === 'pending' ? 'selected' : ''}>ожидает</option><option value="owner" ${S.ownerReady ? '' : 'disabled'} ${u.role === 'owner' ? 'selected' : ''}>собственник</option><option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>просмотр</option><option value="editor" ${u.role === 'editor' ? 'selected' : ''}>редактор</option></select>`}</td><td>${u.user_id === S.user.id ? '' : `<button class="link danger" data-mdel="${u.user_id}">Убрать доступ</button>`}</td></tr>`).join('')}</tbody></table></div>`;
   } else {
     const R = REFS[S.refTab], list = refList(S.refTab);
     body = `<div class="tablewrap"><table><thead><tr>${R.cols.map(c => `<th>${c[0]}</th>`).join('')}<th>Статус</th><th></th></tr></thead><tbody>${list.map(o => `<tr class="${o.active ? '' : 'muted'}">${R.cols.map(c => `<td>${c[1](o)}</td>`).join('')}<td><span class="badge ${o.active ? '' : 'off'}">${o.active ? 'активен' : 'в архиве'}</span></td><td>${isEditor() ? `<button class="link" data-redit="${o.id}">Изменить</button>${o.is_common ? '' : `<button class="link ${o.active ? 'danger' : ''}" data-rarch="${o.id}">${o.active ? 'В архив' : 'Вернуть'}</button>`}` : ''}</td></tr>`).join('')}</tbody></table></div>`;
@@ -752,7 +770,10 @@ function bindRef() {
     if (o.active && !(await confirmDialog(`Отправить в архив: ${o.name}?`, 'В архив'))) return;
     run(() => api.update(R.table, o.id, { active: !o.active }), o.active ? 'Отправлено в архив' : 'Возвращено');
   }));
-  document.querySelectorAll('[data-role]').forEach(s => (s.onchange = () => run(() => api.updateMember(s.dataset.role, { role: s.value }), 'Роль изменена')));
+  document.querySelectorAll('[data-role]').forEach(s => (s.onchange = async () => {
+    const saved = await run(() => api.updateMember(s.dataset.role, { role: s.value }), 'Роль изменена');
+    if (!saved) render();
+  }));
   document.querySelectorAll('[data-mdel]').forEach(b => (b.onclick = async () => { if (await confirmDialog('Убрать доступ у этого пользователя?', 'Убрать')) run(() => api.removeMember(b.dataset.mdel), 'Доступ убран'); }));
 }
 function openRefForm(o) {
