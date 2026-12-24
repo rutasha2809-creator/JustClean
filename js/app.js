@@ -153,7 +153,7 @@ function render() {
     <main>${isOwner() ? '<p class="muted">Отчёты без Мценска. По части филиалов сверка ещё идёт.</p>' : XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
   document.querySelectorAll('nav [data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
   $('#out').onclick = async () => { await api.signOut(); S.user = null; renderLogin(); };
-  $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { objects: [], account: '', limit: 200 }); S.rep.object = ''; render(); };
+  $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { objects: [], account: '', limit: 200 }); S.rep.object = ''; S.ownerObject = ''; render(); };
   $('#xls') && ($('#xls').onclick = exportXls);
   ({ ops: bindOps, dds: bindRep, opu: bindRep, prof: bindProf, own: bindOwn, cons: bindCons, cal: bindCal, ref: bindRef }[S.tab])();
 }
@@ -509,6 +509,10 @@ const sumOps = (ops, artId, from = null, to = null) => r2(ops.filter(o => o.op_d
 const retSum = (ops, name, from = null, to = null) => { const a = S.articles.find(x => x.name === name); return a ? sumOps(ops, a.id, from, to) : 0; };
 const branchProfit = (b, from = '2000-01', to = '2999-12') => profitability({ ops: businessOps().filter(o => o.branch_id === b.id), arts: S.articles, objects: S.objects.filter(o => o.branch_id === b.id), from, to }).total;
 function bindOwn() {
+  $('#owner-object').onchange = e => {
+    S.ownerObject = e.target.value;
+    render();
+  };
   for (const key of ['from', 'to']) {
     $('#owner-' + key).onchange = e => {
       if (e.target.value) S.cons[key] = e.target.value;
@@ -533,13 +537,18 @@ function viewOwn() {
   const from = S.cons.from, to = S.cons.to < from ? from : S.cons.to;
   const cols = monthList(from, to);
   const articles = new Map(S.articles.map(a => [a.id, a]));
-  const data = businessOps();
+  const choices = sObjects().filter(o => !o.is_common && byId(S.branches, o.branch_id)?.active);
+  const selected = byId(choices, +S.ownerObject);
+  const matches = o => !selected || o.object_id === selected.id;
+  const data = businessOps().filter(matches);
+  // Сводная роль получает выплаты без идентификатора объекта.
+  const limited = selected && isOwner();
   const current = ym(todayStr());
   const forecastMonth = ym(nextMonth01(current));
   const historyStart = new Date(current + '-01T00:00:00Z');
   historyStart.setUTCMonth(historyStart.getUTCMonth() - 3);
   const history = monthList(historyStart.toISOString().slice(0,7), current).slice(0,3);
-  const blocks = activeBranches().filter(inBranch => !S.branch || String(inBranch.id) === S.branch).map(b => {
+  const blocks = activeBranches().filter(b => inBr(b) && (!selected || selected.branch_id === b.id)).map(b => {
     const ops = data.filter(o => o.branch_id === b.id);
     const objects = S.objects.filter(o => o.branch_id === b.id);
     const paid = month => ops.filter(o => ym(o.op_date) === month);
@@ -559,9 +568,9 @@ function viewOwn() {
       return total;
     };
     const metric = (name,key,type) => add(name,results.map(x => x[key]),type);
-    section('Деньги по дате оплаты, ₽');
+    if (!limited) { section('Деньги по дате оплаты, ₽');
     metric('Получено от клиентов','received');
-    metric('Уплачено налогов и взносов','taxesPaid');
+    metric('Уплачено налогов и взносов','taxesPaid'); }
     section('Прибыль по периоду оказания услуг, ₽');
     const revenue = metric('Выручка за выполненные работы','revenue');
     metric('Прямые расходы на объекты','direct');
@@ -575,7 +584,7 @@ function viewOwn() {
     metric('Прочие доходы за вычетом расходов','otherNet');
     const profit = metric('Чистая прибыль','profit','total');
     rate('Рентабельность по чистой прибыли','profit',profit);
-    const owners = reportOwners(b);
+    const owners = reportOwners(b).filter(w => !(selected && b.id === 3 && selected.id !== 20 && w.name === 'Андрей'));
     const splitHealth = b.id === 3 && objects.some(o => o.id === 20);
     const allocated = cols.map(() => 0);
     const full = r2(owners.reduce((n,w) => n + Number(w.share),0)) === 100;
@@ -613,9 +622,12 @@ function viewOwn() {
         return `<div class="tablewrap"><table><thead><tr><th>Месяц</th>${head}</tr></thead>
           <tbody>${body}<tr class="total"><td>Итого</td>${cells(series.map(total))}</tr></tbody></table></div>`;
       };
-      const label = splitHealth && w.name === 'Андрей' ? '25% только по «Здоровью»'
+      const label = selected && splitHealth ? ((selected.id === 20 && w.name !== 'Сергей') ? '25% прибыли' : '50% прибыли') : splitHealth && w.name === 'Андрей' ? '25% только по «Здоровью»'
         : splitHealth && w.name === 'Роман' ? '25% по «Здоровью», 50% по остальным'
         : fmt(Number(w.share)) + '% прибыли';
+      if (limited) return `<article class="owner-report"><h3>${esc(w.name)} · ${label}</h3>
+        <table>${line('По доле в прибыли',total(shares),true)}</table>
+        <details><summary>Посмотреть по месяцам</summary>${monthly(['Доля прибыли'],[shares])}</details></article>`;
       return `<article class="owner-report">
         <h3>${esc(w.name)} · ${label}</h3>
         <h4>Дивиденды</h4>
@@ -639,12 +651,12 @@ function viewOwn() {
         </details>
       </article>`;
     });
-    const plans = reportOps({ops:S.planned.filter(p => p.branch_id === b.id), arts:S.articles});
+    const plans = reportOps({ops:S.planned.filter(p => p.branch_id === b.id && matches(p)), arts:S.articles});
     const planned = expandPlanned(plans,forecastMonth+'-01',nextMonth01(forecastMonth)).filter(p => ym(p.date) === forecastMonth && tax(articles.get(p.article_id)));
     const enough = history.every(m => paid(m).length);
     const estimate = planned.length ? sum(planned,tax) : enough ? r2(history.reduce((n,m) => n+sum(paid(m),tax),0)/3) : null;
     const source = planned.length ? 'План из платёжного календаря' : enough ? 'Оценка по средним выплатам за ' + perLabel(history[0],history[2]) : 'Недостаточно данных за три месяца';
-    return `<div class="card"><h3>${esc(b.name)} · ${perLabel(from,to)}</h3>
+    return `<div class="card"><h3>${esc(b.name)}${selected ? " · " + esc(selected.name) : ""} · ${perLabel(from,to)}</h3>
       <div class="summary"><span>Чистая прибыль <b>${money(profit)}</b></span>
         <span>Маржинальность <b>${revenue ? fmt(r2(100*margin/revenue))+'%' : '—'}</b></span>
         <span>Рентабельность <b>${revenue ? fmt(r2(100*profit/revenue))+'%' : '—'}</b></span></div>
@@ -655,7 +667,10 @@ function viewOwn() {
         <div class="summary"><span>Налоги и взносы · ${monthLabel(forecastMonth)} <b>${estimate == null ? '—' : money(estimate)}</b></span><span>${source}</span></div>
       </details></div>`;
   });
-  return `<div class="card"><h3>Расчёты с собственниками</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label></div>
+  return `<div class="card"><h3>Расчёты с собственниками</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label>
+    <label>Объект<select id="owner-object">${opt(labeled(choices), selected?.id, undefined, 'Все объекты')}</select></label></div>
+    ${selected ? '<p class="muted">Учитываются только операции выбранного объекта. Общие расходы филиала исключены.</p>' : ''}
+    ${limited ? '<p class="muted">Выплаты и возмещения доступны в своде по всем объектам.</p>' : ''}
     <p class="muted">${includeMtsensk ? 'С Мценском' : 'Без Мценска'}. Расчёт за выбранный период без долгов прошлых месяцев. Дивиденды рассчитаны по доле в чистой прибыли с учётом убытков. ${to >= current ? 'Текущий месяц предварительный.' : ''}</p></div>` + blocks.join('');
 }
 
