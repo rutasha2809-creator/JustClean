@@ -1,3 +1,4 @@
+import { readChatFile, duplicateStatus } from './chat-import.js';
 import { readStatement } from './statement.js';
 import { accountBinding, reviewStatement } from './statement-review.js';
 import { createApi } from './api.js';
@@ -194,10 +195,10 @@ function bankDocument(purpose) {
   return Array.from(purpose.matchAll(/(УПД|сч[её]т(?:у|а)?(?: на оплату)?|договор[ау]?|акт[ау]?)\s*(?:№|N)\s*([^\s,;]+)(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}))?/gi),
     ([, type, number, date]) => (/^сч/i.test(type) ? 'Счёт' : /^дог/i.test(type) ? 'Договор' : /^акт/i.test(type) ? 'Акт' : 'УПД') + ' №' + number + (date ? ' от ' + date : '')).join('; ');
 }
-function opsRows() {
+function opsRows(records=filteredOps()) {
   const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Назначение платежа', 'Документ-основание', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
   const toDate = d => (d ? new Date(d + 'T00:00:00') : '');
-  return [head, ...filteredOps().map(o => {
+  return [head, ...records.map(o => {
     const a = byId(S.articles, o.article_id), b = byId(S.objects, o.object_id);
     const details = paymentDetails(o.comment);
     return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', details.purpose, details.doc, details.note, { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
@@ -241,7 +242,7 @@ function viewOps() {
     <label>Счёт<select id="f-account">${opt(sAccounts(), S.f.account, o => o.name + sfx(o), 'Все')}</select></label>
     <label>Статья<select id="f-article">${opt(S.articles, S.f.article, undefined, 'Все')}</select></label>
     <label>Поиск<input id="f-q" value="${esc(S.f.q)}" placeholder="контрагент, документ, текст"></label>
-    <span class="spacer"></span>${isEditor() ? '<button class="btn" id="bank-import">Загрузить выписку</button><button class="btn primary" id="add-op">Добавить операцию</button>' : ''}</div>
+    <span class="spacer"></span>${isEditor() ? '<button class="btn" id="bank-import">Загрузить выписку</button><button class="btn" id="chat-import">Импорт чата / скриншота</button><button class="btn" id="crm-export">Экспорт в CRM</button><button class="btn primary" id="add-op">Добавить операцию</button>' : ''}</div>
     <div class="summary"><span>Записей: <b>${list.length}</b></span><span>Поступления: <b class="pos">${fmt(r2(inc))}</b></span><span>Платежи: <b class="neg">${fmt(r2(exp))}</b></span>
     ${issues.length ? `<span class="badge warn">Требуют внимания: ${issues.length}</span>` : ''}${imb !== 0 ? `<span class="badge warn">Перемещения не сходятся на ${fmt(imb)}</span>` : ''}</div>
     <div class="tablewrap"><table class="ops-grid"><thead><tr><th>Дата оплаты<br>Период ОПУ</th><th>Счёт<br>Статья</th><th>Объект</th><th>Контрагент</th><th>Назначение платежа</th><th>Документ-основание</th><th>Комментарий</th><th class="num">Сумма, ₽</th><th></th></tr></thead><tbody>
@@ -265,6 +266,8 @@ function pickObjects() {
   m.querySelector('[data-apply]').onclick = () => apply(Array.from(m.querySelectorAll('input:checked'), el => Number(el.value)));
 }
 function bindOps() {
+  if ($('#crm-export')) $('#crm-export').onclick = openCrmExport;
+  if ($('#chat-import')) $('#chat-import').onclick = openChatImport;
   if ($('#bank-import')) $('#bank-import').onclick = openBankImport;
   const set = (id, k) => { const el = $(id); el.onchange = el.oninput = () => { S.f[k] = el.value; S.f.limit = 200; const pos = el.selectionStart; render(); const n = $(id); if (k === 'q') { n.focus(); try { n.setSelectionRange(pos, pos); } catch { } } }; };
   $('#f-object').onclick = pickObjects;
@@ -938,4 +941,107 @@ function openBankImport() {
     } catch(e){status.textContent=e.message;}
     finally{input.disabled=false;}
   };
+}
+
+function openChatImport(){
+  const m=openModal('<h3>Импорт Telegram / скриншота</h3><p>Файл обрабатывается в браузере. Ни одна запись не сохраняется без выбора и проверки. Для JSON/HTML используйте одно и то же название чата.</p><label>Постоянное название чата (необязательно для Telegram)<input data-scope></label><label>Файл<input type="file" accept=".json,.html,.htm,.txt,.png,.jpg,.jpeg,.webp,.bmp" data-file></label><label>Счёт<select data-account>'+opt(sAccounts().filter(a=>a.active),null,a=>a.name+' · '+brName(a.branch_id),'Выберите счёт')+'</select></label><p data-status></p><div data-preview></div><div class="actions"><button class="btn" data-close>Закрыть</button></div>');
+  const file=$('[data-file]',m),scope=$('[data-scope]',m),account=$('[data-account]',m),status=$('[data-status]',m),preview=$('[data-preview]',m);
+  $('[data-close]',m).onclick=closeModal;
+  let parsed=null;
+  file.onchange=async()=>{parsed=null;preview.replaceChildren();if(!file.files[0])return;file.disabled=scope.disabled=true;status.textContent='Чтение файла…';
+    try{parsed=await readChatFile(file.files[0],scope.value,x=>status.textContent='OCR: '+x);status.textContent='Строк для проверки: '+parsed.rows.length+' · Без чисел / заголовки: '+parsed.omitted;renderPreview();}
+    catch(e){status.textContent=e.message;}finally{file.disabled=scope.disabled=false;}
+  };
+  account.onchange=renderPreview;
+  function renderPreview(){
+    preview.replaceChildren(); const acc=byId(S.accounts,+account.value);if(!parsed||!acc)return;
+    const form=document.createElement('form'),fields=[];
+    preview.append(form);
+    const summary=document.createElement('p');form.append(summary);
+    const bulk=document.createElement('fieldset');
+    bulk.innerHTML='<legend>Общие реквизиты только для пропусков в выбранных строках</legend><label>Дата<input type="date" data-bulk-date></label><label>Направление<select data-bulk-kind><option value="">Не менять</option><option value="expense">Расход</option><option value="income">Приход</option></select></label><label>Объект<select data-bulk-object>'+opt(S.objects.filter(o=>o.active&&o.branch_id===acc.branch_id),null,undefined,'Не менять')+'</select></label><button type="button" class="btn" data-pick>Выбрать все строки на проверку</button> <button type="button" class="btn" data-fill>Заполнить пропуски в выбранных</button>';
+    form.append(bulk);
+    for(const row of parsed.rows){
+      const f=document.createElement('fieldset');f.dataset.chatRow='';
+      f.innerHTML='<legend>'+esc(row.source)+'</legend>';
+      const exact=duplicateStatus(S.ops,S.articles,acc.id,row);
+      if(exact==='existing'||exact==='conflict'){f.append(exact==='existing'?'Уже внесено; повтор исключён':'Источник уже внесён на другой счёт');form.append(f);continue;}
+      f.innerHTML+='<label><input type="checkbox" data-use> Включить операцию</label><label>Дата<input type="date" data-date value="'+esc(row.date)+'"></label><label>Сумма, ₽<input type="text" inputmode="decimal" data-amount value="'+esc(row.amount)+'"></label><label>Направление<select data-kind><option value="">Выберите</option><option value="expense">Расход</option><option value="income">Приход</option></select></label><label>Статья<select data-art></select></label><label>Объект<select data-obj>'+opt(S.objects.filter(o=>o.active&&o.branch_id===acc.branch_id),null,undefined,'Выберите')+'</select></label><label>Контрагент<input data-counterparty></label><label>Назначение платежа<input data-purpose value="'+esc(row.source)+'"></label><label>Период ОПУ<input type="month" data-period></label><label data-warning hidden><input type="checkbox" data-distinct> Подтвердить отдельную операцию (совпадает дата, сумма и направление)</label>';
+      form.append(f);
+      const get=x=>$('[data-'+x+']',f);
+      get('kind').value=row.kind;
+      const bindArts=()=>{get('art').innerHTML=opt(activeArts().filter(a=>a.kind===get('kind').value),null,undefined,'Выберите');};
+      bindArts();
+      const v=()=>({...row,date:get('date').value,amount:parseAmount(get('amount').value),kind:get('kind').value});
+      get('kind').onchange=bindArts;
+      const fieldsRow={f,get,v};fields.push(fieldsRow);
+      f.addEventListener('change',()=>refresh());f.addEventListener('input',()=>refresh());
+    }
+    const save=document.createElement('button');save.className='btn primary';save.textContent='Сохранить проверенные операции';form.append(save);
+    function refresh(){
+      let total=0,bad=0;
+      const selected=fields.filter(x=>x.get('use').checked);
+      for(const x of fields){
+        const {get,v}=x, r=v(), chosen=get('use').checked;
+        const possible=duplicateStatus(S.ops,S.articles,acc.id,r)==='possible'||selected.some(y=>y!==x&&y.v().date===r.date&&y.v().amount===r.amount&&y.v().kind===r.kind);
+        get('warning').hidden=!possible;
+        if(!possible)get('distinct').checked=false;
+        if(chosen){
+          total++;
+          if(!r.date||!r.kind||!Number.isFinite(r.amount)||r.amount<=0||Math.abs(r.amount*100-Math.round(r.amount*100))>1e-6||!get('art').value||!get('obj').value||(possible&&!get('distinct').checked))bad++;
+        }
+      }
+      summary.textContent='Выбрано: '+total+' · Требуют уточнения: '+bad+' · Не выбрано / уже внесено: '+(parsed.rows.length-total);
+      save.disabled=!total||!!bad;
+    }
+    $('[data-pick]',bulk).onclick=()=>{fields.forEach(x=>x.get('use').checked=true);refresh();};
+    $('[data-fill]',bulk).onclick=()=>{
+      const d=$('[data-bulk-date]',bulk).value,k=$('[data-bulk-kind]',bulk).value,o=$('[data-bulk-object]',bulk).value;
+      for(const {get} of fields.filter(x=>x.get('use').checked)){
+        if(d&&!get('date').value)get('date').value=d;
+        if(k&&!get('kind').value){get('kind').value=k;get('kind').dispatchEvent(new Event('change',{bubbles:true}));}
+        if(o&&!get('obj').value)get('obj').value=o;
+      }
+      refresh();
+    };
+    refresh();
+    form.onsubmit=async ev=>{
+      ev.preventDefault();refresh();if(save.disabled)return;
+      const entries=fields.filter(x=>x.get('use').checked).map(({get,v})=>{const r=v();return {chat_key:r.key,op_date:r.date,amount:r.amount,kind:r.kind,article_id:+get('art').value,object_id:+get('obj').value,counterparty:get('counterparty').value,comment:paymentText('','',get('purpose').value),period:get('period').value?get('period').value+'-01':null,confirmed_distinct:get('distinct').checked};});
+      save.disabled=account.disabled=file.disabled=true;
+      let added;const ok=await run(async()=>{added=await api.importChatRows({acc:acc.id,entries});});
+      if(ok){closeModal();toast('Импорт чата: добавлено '+added);}
+      else{account.disabled=file.disabled=false;refresh();}
+    };
+  }
+}
+
+async function openCrmExport(){
+  const m=openModal('<h3>Выгрузка операций в CRM</h3><p>Используется прежний формат Excel. Отправка в CRM выполняется отдельно; после успешной загрузки отметьте её здесь. Повторное скачивание незавершённой выгрузки не означает повторную отправку. Старые операции не включаются автоматически.</p><div data-crm></div><div class="actions"><button class="btn" data-close>Закрыть</button></div>');
+  $('[data-close]',m).onclick=closeModal;const box=$('[data-crm]',m);
+  async function load(){
+    box.textContent='Проверяю очередь…';
+    try{
+      const data=await api.crmExports(),b=data.pending;
+      if(b){
+        box.innerHTML='<p>Выгрузка №'+esc(b.id)+' · '+esc(b.payload.rows.length-1)+' операций. Ожидается подтверждение импорта в CRM.</p><div class="actions"><button class="btn" data-download>Скачать тот же Excel</button><button class="btn primary" data-complete>Импорт в CRM завершён</button></div><p data-result></p>';
+        $('[data-download]',box).onclick=async()=>{try{const {rows,meta,name}=b.payload;await downloadXlsx('CRM_'+b.id+'.xlsx',name,meta,rows.map(r=>r.map(c=>c&&typeof c==='object'&&c.date?new Date(c.date+'T00:00:00'):c)));$('[data-result]',box).textContent='Excel скачан. Проверьте, не загружали ли вы его ранее в CRM.';}catch(e){$('[data-result]',box).textContent=e.message;}};
+        $('[data-complete]',box).onclick=async()=>{if(!confirm('Подтвердите, что все операции этой выгрузки уже успешно внесены в CRM.'))return;try{await api.completeCrmExport(b.id);await load();}catch(e){$('[data-result]',box).textContent=e.message;}};
+        return;
+      }
+      const used=new Set(data.items.map(x=>String(x.operation_id)));
+      if(!S.f.month){box.textContent='Сначала выберите месяц в фильтре операций; повторное включение исторических данных недопустимо.';return;}
+      const candidates=filteredOps().filter(o=>!!o.op_date&&!used.has(String(o.id)));
+      if(candidates.length>1000){box.textContent='Уточните фильтр: не более 1000 операций за одну выгрузку.';return;}
+      box.innerHTML='<p>Доступны к выбору: '+candidates.length+'. Существующие операции, которые уже были вручную импортированы в CRM до внедрения очереди, не выбирайте.</p><form>'+candidates.map(o=>'<label style="display:block"><input type="checkbox" value="'+o.id+'"> '+esc(fmtDate(o.op_date))+' · '+esc(accName(o.account_id))+' · '+esc(artName(o.article_id))+' · '+fmt(Number(o.amount))+' ₽ · '+esc(o.counterparty)+'</label>').join('')+'<button class="btn primary" type="submit" disabled>Сформировать выбранную выгрузку</button><p data-result></p></form>';
+      const form=$('form',box),button=$('button',form);
+      form.onchange=()=>button.disabled=!form.querySelector('input:checked');
+      form.onsubmit=async ev=>{ev.preventDefault();const ids=[...form.querySelectorAll('input:checked')].map(x=>Number(x.value));if(!ids.length)return;button.disabled=true;
+        const records=candidates.filter(o=>ids.includes(Number(o.id)));
+        const rows=opsRows(records).map(r=>r.map(c=>c instanceof Date?{date:c.getFullYear()+'-'+String(c.getMonth()+1).padStart(2,'0')+'-'+String(c.getDate()).padStart(2,'0')}:c));
+        try{await api.prepareCrmExport({ids,payload:{rows,meta:xlsMeta(),name:XLS_TABS.ops}});await load();}catch(e){$('[data-result]',box).textContent=e.message;button.disabled=false;}
+      };
+    }catch(e){box.textContent=e.message;}
+  }
+  await load();
 }

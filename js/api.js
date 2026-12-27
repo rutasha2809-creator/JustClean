@@ -29,6 +29,16 @@ export function createApi() {
       for(const result of results) fail(result.error);
       return results.flatMap(result=>result.data || []);
     },
+    async crmExports() {
+      const [b,i]=await Promise.all([sb.from('cl_crm_export_batches').select('*').is('completed_at',null),loadAll('cl_crm_export_items','operation_id')]);
+      fail(b.error); return {pending:b.data[0]||null,items:i};
+    },
+    async prepareCrmExport(args) {const {data,error}=await sb.rpc('cl_prepare_crm_export',args);fail(error);return data;},
+    async completeCrmExport(batch) {const {data,error}=await sb.rpc('cl_complete_crm_export',{batch});fail(error);return data;},
+    async importChatRows(args) {
+      const { data,error }=await sb.rpc('cl_import_chat_rows',args);
+      fail(error); return data;
+    },
     async importStatement(args) {
       const { data, error } = await sb.rpc('cl_import_statement', args);
       fail(error); return data;
