@@ -1,4 +1,5 @@
 import { readStatement } from './statement.js';
+import { accountBinding, reviewStatement } from './statement-review.js';
 import { createApi } from './api.js';
 import { rowsFromScreen, downloadXlsx } from './xls.js';
 import { monthList, expandPlanned, isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
@@ -851,7 +852,7 @@ function openRefForm(o) {
 
 boot();
 function openBankImport() {
-  const modal = openModal('<h3>Загрузка выписки СберБизнес</h3><label>Выписка XLSX<input type="file" accept=".xlsx"></label><p data-status></p><div data-review></div><div class="actions"><button class="btn" data-close>Закрыть</button></div>');
+  const modal = openModal('<h3>Загрузка банковской выписки</h3><label>XLSX СберБизнес / Т-Банк или PDF СберБизнес<input type="file" accept=".xlsx,.pdf"></label><p data-status></p><div data-review></div><div class="actions"><button class="btn" data-close>Закрыть</button></div>');
   const status = modal.querySelector('[data-status]'), review = modal.querySelector('[data-review]');
   modal.querySelector('[data-close]').onclick = closeModal;
   const input = modal.querySelector('input');
@@ -861,55 +862,79 @@ function openBankImport() {
     input.disabled = true; status.textContent = 'Чтение выписки…';
     try {
       const statement = await readStatement(file);
-      status.textContent = statement.period + ' · Счёт ' + statement.account + ' · Операций: ' + statement.items.length;
-      review.innerHTML = '<label>Счёт в приложении<select data-account>' + opt(sAccounts().filter(a=>a.active), null, a=>a.name+sfx(a), 'Выберите счёт') + '</select></label><div data-lines></div>';
+      const totals = kind => fmt(statement.items.filter(x=>x.kind===kind).reduce((a,b)=>a+Math.round(b.amount*100),0)/100);
+      status.textContent = statement.period + ' · Счёт ' + statement.account + ' · Операций: ' + statement.items.length + ' · Дебет ' + totals('expense') + ' ₽ · Кредит ' + totals('income') + ' ₽. Обороты проверены.';
+      const accounts=sAccounts().filter(a=>a.active);
+      const registered=await api.statementBindings(statement.account);
+      const binding=accountBinding(statement.account,registered,S.ops,accounts);
+      if(binding.error) throw Error(binding.error);
+      const available=binding.id?accounts.filter(a=>String(a.id)===binding.id):accounts;
+      review.innerHTML = '<label>Счёт в приложении<select data-account>' + opt(available,binding.id,a=>a.name+' · '+brName(a.branch_id),'Выберите счёт') + '</select></label><p data-binding></p><div data-lines></div>';
       const selector = review.querySelector('[data-account]'), lines = review.querySelector('[data-lines]');
+      review.querySelector('[data-binding]').textContent=binding.id?'Счёт ранее подтверждён: привязка сохранена.':'Первый импорт: проверьте соответствие банковского счёта, внутреннего счёта и филиала.';
+      selector.disabled=!!binding.id;
       selector.onchange = () => {
         lines.replaceChildren();
         const acc = byId(S.accounts,+selector.value); if (!acc) return;
         const objects = S.objects.filter(o=>o.active && o.branch_id===acc.branch_id);
+        const decisions = reviewStatement(statement,acc,S.ops,S.articles,objects);
+        if(decisions.some(x=>x.status==='conflict')){lines.textContent=' Найдена операция с другим счётом. Импорт заблокирован.';return;}
         const form = document.createElement('form');
         lines.append(form);
+        const summary=document.createElement('p'); summary.setAttribute('data-summary',''); form.append(summary);
+        const actions=document.createElement('div');actions.className='actions';
+        actions.innerHTML='<button type="button" class="btn" data-suggested>Выбрать только с обеими подсказками</button><button type="button" class="btn" data-new>Выбрать все новые</button>';
+        form.append(actions);
+        const fields=[];
+        const refresh=()=>{
+          const selected=fields.filter(x=>x.check.checked), unresolved=selected.filter(x=>!x.art.value||!x.obj.value);
+          const already=decisions.filter(x=>x.status==='existing').length, possible=decisions.filter(x=>x.status==='possible').length;
+          const amount=kind=>fmt(selected.filter(x=>x.item.kind===kind).reduce((a,x)=>a+Math.round(x.item.amount*100),0)/100);
+          summary.textContent='Уже внесено: '+already+' · Возможные дубли: '+possible+' · Выбрано: '+selected.length+' · Без статьи/объекта: '+unresolved.length+' · Осталось вне загрузки: '+(statement.items.length-already-selected.length)+' · Выбрано дебет '+amount('expense')+' ₽ / кредит '+amount('income')+' ₽.';
+          if(save) save.disabled=unresolved.length>0 || (statement.items.length>0 && !selected.length);
+        };
+        let save;
         for (const [i,item] of statement.items.entries()) {
-          const existing = S.ops.some(o=>o.bank_key===item.key);
-          const possible = !existing && S.ops.some(o=>o.account_id===acc.id && o.op_date===item.date && Number(o.amount)===item.amount && byId(S.articles,o.article_id)?.kind===item.kind);
+          const decision=decisions[i], possible=decision.status==='possible';
           const field = document.createElement('fieldset');
           const arts = activeArts().filter(a=>a.kind===item.kind);
           field.innerHTML = '<legend>'+fmtDate(item.date)+' · '+(item.kind==='income'?'+':'−')+fmt(item.amount)+' ₽</legend><strong>'+esc(item.counterparty)+'</strong><p>'+esc(item.comment)+'</p>';
           form.append(field);
-          if (existing) {field.append('Уже загружена');continue;}
-          field.innerHTML += '<label><input type="checkbox" data-index="'+i+'" '+(possible?'':'checked')+'> '+(possible?'Совпадает дата и сумма. Добавить отдельной операцией':'Включить в загрузку')+'</label><label>Статья<select required data-art>'+opt(arts,null,undefined,'Выберите')+'</select></label><label>Объект<select required data-obj>'+opt(objects,null,undefined,'Выберите')+'</select></label><label>Месяц начисления<input type="month" data-period value="'+item.date.slice(0,7)+'"></label>';
-          const check = field.querySelector('[data-index]'), art = field.querySelector('[data-art]'), per = field.querySelector('[data-period]');
+          if (decision.status==='existing') {field.append('Уже внесена, повторно не загружается');continue;}
+          field.innerHTML += '<label><input type="checkbox" data-index="'+i+'" '+(possible?'':'checked')+'> '+(possible?esc(decision.reason)+'. Подтвердить отдельную операцию':'Включить в загрузку')+'</label><label>Статья<select required data-art>'+opt(arts,null,undefined,'Выберите')+'</select></label><label>Объект<select required data-obj>'+opt(objects,null,undefined,'Выберите')+'</select></label><label>Месяц начисления<input type="month" data-period value="'+item.date.slice(0,7)+'"></label>';
+          const check = field.querySelector('[data-index]'), art = field.querySelector('[data-art]'), obj=field.querySelector('[data-obj]'), per = field.querySelector('[data-period]');
           const sync = () => {
-            art.disabled = field.querySelector('[data-obj]').disabled = !check.checked;
+            art.disabled = obj.disabled = !check.checked;
             per.disabled = !check.checked || !byId(arts,+art.value)?.opu_group;
+            refresh();
           };
-          // Suggest a category only when previous postings for this counterparty agree.
-          const prior = item.counterparty && S.ops.filter(o=>o.branch_id===acc.branch_id && o.counterparty===item.counterparty && byId(arts,o.article_id));
-          if (prior && prior.length) {
-            const categories = new Set(prior.map(o=>o.article_id));
-            const sites = new Set(prior.map(o=>o.object_id));
-            if (categories.size===1) art.value=String(prior[0].article_id);
-            if (sites.size===1 && byId(objects,prior[0].object_id)) field.querySelector('[data-obj]').value=String(prior[0].object_id);
-          }
-          art.onchange = check.onchange = sync;sync();
+          if(decision.article_id)art.value=String(decision.article_id);
+          if(decision.object_id)obj.value=String(decision.object_id);
+          if(decision.article_id||decision.object_id) field.append('Подсказка по ранее внесённым операциям этого счёта. Проверьте.');
+          fields.push({check,art,obj,item,decision,sync});
+          art.onchange = obj.onchange = check.onchange = sync;sync();
         }
-        const save = document.createElement('button');
+        actions.querySelector('[data-suggested]').onclick=()=>fields.forEach(f=>{f.check.checked=f.decision.status==='new'&&!!f.art.value&&!!f.obj.value;f.sync();});
+        actions.querySelector('[data-new]').onclick=()=>fields.forEach(f=>{f.check.checked=f.decision.status==='new';f.sync();});
+        save = document.createElement('button');
         save.className='btn primary';save.textContent=statement.items.length?'Сохранить выбранные операции':'Зарегистрировать выписку без движения';
-        form.append(save);
+        form.append(save); refresh();
         form.onsubmit = async event => {
           event.preventDefault();
           const entries = [...form.querySelectorAll('[data-index]:checked')].map(check=>{
             const f=check.closest('fieldset'), item=statement.items[+check.dataset.index], per=f.querySelector('[data-period]');
-            return {op_date:item.date,period:!per.disabled && per.value?per.value+'-01':null,bank_key:item.key,amount:item.amount,article_id:+f.querySelector('[data-art]').value,object_id:+f.querySelector('[data-obj]').value,counterparty:item.counterparty,comment:paymentText("",bankDocument(item.comment),item.comment)};
+            return {op_date:item.date,period:!per.disabled && per.value?per.value+'-01':null,bank_key:item.key,confirmed_distinct:decisions[+check.dataset.index].status==='possible',amount:item.amount,article_id:+f.querySelector('[data-art]').value,object_id:+f.querySelector('[data-obj]').value,counterparty:item.counterparty,comment:paymentText("",bankDocument(item.comment),item.comment)};
           });
-          selector.disabled=input.disabled=true;
+          if(save.disabled)return;
+          if(entries.length<statement.items.length-decisions.filter(x=>x.status==='existing').length && !confirm('Будет внесена только выбранная часть выписки. Остальные строки останутся на проверке. Продолжить?'))return;
+          save.disabled=selector.disabled=input.disabled=true;
           let added;
           const ok=await run(async()=>{added=await api.importStatement({acc:acc.id, bank:statement.account, span:statement.period, filename:file.name,n:statement.items.length,entries});});
           if(ok){closeModal();toast('Выписка зарегистрирована. Добавлено операций: '+added);}
-          else selector.disabled=input.disabled=false;
+          else {selector.disabled=!!binding.id;input.disabled=false;refresh();}
         };
       };
+      if(binding.id){selector.value=binding.id;selector.onchange();}
     } catch(e){status.textContent=e.message;}
     finally{input.disabled=false;}
   };

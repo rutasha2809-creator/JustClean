@@ -1,8 +1,10 @@
 import { loadLib } from './xls.js';
+import {isTBankRows,parseTBankStatement} from './statement-tbank.js';
 
 const money = v => Math.round(Number(String(v ?? '').replace(/\s/g, '').replace(',', '.')) * 100);
 const compact = row => row.filter(v => v != null && v !== '');
 export function parseStatement(rows) {
+  if(isTBankRows(rows))return parseTBankStatement(rows);
   const find = label => rows.find(row => row.some(v => String(v).trim() === label));
   const title = rows.find(row => row.some(v => /ВЫПИСКА ОПЕРАЦИЙ ПО ЛИЦЕВОМУ СЧЕТУ/i.test(String(v))));
   const account = title?.join(' ').match(/\b\d{20}\b/)?.[0];
@@ -36,6 +38,8 @@ export function parseStatement(rows) {
   return {account, period:compact(period || []).join(' ').replace(/\s+/g,' '), items};
 }
 export async function readStatement(file) {
+  if (/\.pdf$/i.test(file.name)) return (await import('./statement-pdf.js')).readPdfStatement(file);
+  if (!/\.xlsx$/i.test(file.name)) throw Error('Выберите XLSX СберБизнес/Т-Банка или PDF СберБизнес.');
   const XLSX = await loadLib();
   const book = XLSX.read(await file.arrayBuffer(), {type:'array',sheetRows:0});
   const sheet = book.Sheets[book.SheetNames[0]];
