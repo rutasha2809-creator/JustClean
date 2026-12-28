@@ -5,20 +5,29 @@ export const digest = async v => hex(await crypto.subtle.digest('SHA-256',typeof
 export const dateOf = v => {
   const d=String(v??''); let s=d.match(/\b(\d{4})-(\d{2})-(\d{2})/);
   if(!s){const m=d.match(/\b(\d{2})\.(\d{2})\.(\d{4})\b/);if(m)s=[m[0],m[3],m[2],m[1]];}
-  if(!s)return '';
+  if(!s||Number(s[1])<1900||Number(s[1])>2100)return '';
   const iso=s.slice(1).join('-'), t=new Date(iso+'T00:00:00Z');
   return !Number.isNaN(+t)&&t.toISOString().slice(0,10)===iso?iso:'';
 };
 export function amountHint(line){
-  const cleaned=line.replace(/\b\d{2}\.\d{2}\.\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g,' ');
-  const hits=[...cleaned.matchAll(/(?:^|[^\d.,])([+-]?\s*(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.]\d{1,2})?)(?=\s|₽|руб|$|[;!])/gi)];
-  if(hits.length!==1)return {amount:'',kind:''};
-  const raw=hits[0][1].trim(), value=Number(raw.replace(/\s/g,'').replace(',','.'));
-  if(!Number.isFinite(value)||value===0)return {amount:'',kind:''};
-  return {amount:Math.abs(value),kind:raw.startsWith('-')?'expense':raw.startsWith('+')?'income':''};
+  const blank={amount:'',kind:''};
+  if(/https?:\/\/|#\s*\d+|^\s*\d+\s+(участник|сообщени|просмотр)/iu.test(line))return blank;
+  const cleaned=line.replace(/\b\d{2}\.\d{2}\.\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g,' ').replace(/−/g,'-');
+  // Match entire numeric expressions, including ambiguous/malformed ones, rather than a partial prefix.
+  const hits=[...cleaned.matchAll(/(?<![\d.,])([+-]?\s*\d+(?:[.,]\d+|[ \u00a0\u202f]+\d+)*)(?!\d|[.,]\d)/g)];
+  if(hits.length!==1)return blank;
+  const raw=hits[0][1].trim(), digits=raw.replace(/^[+-]\s*/,'');
+  let normalized;
+  if(/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(digits))normalized=digits.replace(/\./g,'').replace(',','.');
+  else if(/^\d{1,3}(?:[ \u00a0\u202f]+\d{3})+(?:[,.]\d{1,2})?$/.test(digits))normalized=digits.replace(/\s/g,'').replace(',','.');
+  else if(/^\d+(?:[,.]\d{1,2})?$/.test(digits))normalized=digits.replace(',','.');
+  else return blank;
+  const value=Number(normalized);
+  if(!Number.isFinite(value)||value===0)return blank;
+  return {amount:value,kind:raw.startsWith('-')?'expense':raw.startsWith('+')?'income':''};
 }
 const flatten = t => Array.isArray(t)?t.map(x=>typeof x==='string'?x:x?.text||'').join(''):typeof t==='string'?t:'';
-export async function makeRows(messages,scope){
+export async function makeRows(messages,scope,{propagateDates=true}={}){
   if(!scope)throw Error('Укажите постоянное название чата');
   const rows=[]; let omitted=0;
   for(const m of messages){
@@ -26,7 +35,7 @@ export async function makeRows(messages,scope){
     let date=dateOf(m.date);
     for(const [i,raw] of lines.entries()){
       const line=norm(raw); if(!line)continue;
-      date=dateOf(line)||date;
+      date=dateOf(line)||(propagateDates?date:'');
       if(!/\d/.test(line)||/^(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})$/.test(line)){omitted++;continue;}
       rows.push({key:'chat:v1:'+await digest(JSON.stringify([scope,String(m.id),i])),source:line,date,...amountHint(line)});
       if(rows.length>500)throw Error('Более 500 строк: разбейте экспорт на части без изменения исходных ID сообщений.');
@@ -65,7 +74,7 @@ export async function readChatFile(file,scope='',progress=()=>{}){
     finally{await worker.terminate();}
   } else if(extension==='txt')src={scope:'file:'+await digest(bytes),messages:[{id:'text',text:new TextDecoder().decode(bytes)}]};
   else throw Error('Поддерживаются JSON, HTML, TXT и PNG/JPG/WebP/BMP.');
-  return makeRows(src.messages,src.scope.startsWith('file:')?src.scope:norm(scope)||src.scope);
+  return makeRows(src.messages,src.scope.startsWith('file:')?src.scope:norm(scope)||src.scope,{propagateDates:!['png','jpg','jpeg','webp','bmp'].includes(extension)});
 }
 export function duplicateStatus(ops,articles,account,row){
   const existing=ops.find(o=>o.chat_key===row.key);

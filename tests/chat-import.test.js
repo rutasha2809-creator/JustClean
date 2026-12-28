@@ -16,3 +16,16 @@ test('exact and possible duplicates, different account conflict',()=>{
  const row={key:'x',date:'2026-12-01',amount:150,kind:'expense'},op={chat_key:'x',account_id:1,op_date:row.date,amount:150,article_id:11},arts=[{id:11,kind:'expense'}];
  assert.equal(duplicateStatus([op],arts,1,row),'existing');assert.equal(duplicateStatus([op],arts,2,row),'conflict');assert.equal(duplicateStatus([{...op,chat_key:null}],arts,1,row),'possible');
 });
+
+test('real screenshot dotted thousands and ambiguous tokens',()=>{
+  assert.deepEqual(amountHint('30.000'),{amount:30000,kind:''});
+  assert.deepEqual(amountHint('дополнительным сотрудницам 22.000'),{amount:22000,kind:''});
+  assert.deepEqual(amountHint('17.01.2026 -38.620 с ООО'),{amount:38620,kind:'expense'});
+  assert.deepEqual(amountHint('1.234.567,89'),{amount:1234567.89,kind:''});
+  for(const line of ['+2 сотрудника 11.000','Старый долг 15.000+ 10.000','6600 19800','10.0000','3 участника','Закреплённое сообщение #5'])assert.deepEqual(amountHint(line),{amount:'',kind:''});
+  assert.equal(dateOf('31.12.1025'),'');
+});
+test('OCR dates are not inherited from unrelated screenshot lines',async()=>{
+  const r=await makeRows([{id:'image',text:'Отчет 17.01.2026 -38.620\n25.000\n11.000 за 31.12.1025'}],'file:test',{propagateDates:false});
+  assert.deepEqual(r.rows.map(x=>[x.date,x.amount]),[['2026-01-17',38620],['',25000],['',11000]]);
+});
