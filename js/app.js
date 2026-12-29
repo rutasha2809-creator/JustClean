@@ -196,12 +196,12 @@ function bankDocument(purpose) {
     ([, type, number, date]) => (/^сч/i.test(type) ? 'Счёт' : /^дог/i.test(type) ? 'Договор' : /^акт/i.test(type) ? 'Акт' : 'УПД') + ' №' + number + (date ? ' от ' + date : '')).join('; ');
 }
 function opsRows(records=filteredOps()) {
-  const withBr = multi(), head = ['Дата оплаты', 'Период', ...(withBr ? ['Филиал'] : []), 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Назначение платежа', 'Документ-основание', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
+  const head = ['Дата оплаты', 'Период', 'Филиал', 'Счёт', 'Статья', 'Объект', 'Контрагент', 'Назначение платежа', 'Документ-основание', 'Комментарий', 'Сумма', 'ID операции', 'Группа ОПУ'];
   const toDate = d => (d ? new Date(d + 'T00:00:00') : '');
   return [head, ...records.map(o => {
     const a = byId(S.articles, o.article_id), b = byId(S.objects, o.object_id);
     const details = paymentDetails(o.comment);
-    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', ...(withBr ? [brName(o.branch_id)] : []), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', details.purpose, details.doc, details.note, { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
+    return [o.op_date ? toDate(o.op_date) : 'начисление', o.period ? monthLabel(ym(o.period)) : '', brName(o.branch_id), (byId(S.accounts, o.account_id)?.name || ''), a?.name || '?', b ? b.name : '?', o.counterparty || '', details.purpose, details.doc, details.note, { v: (a?.kind === 'income' ? 1 : -1) * Number(o.amount), z: '#,##0.00;-#,##0.00;"-"' }, { v: Number(o.id), z: '0' }, a?.opu_group || 'Вне ОПУ'];
   })];
 }
 let xlsBusy = false;
