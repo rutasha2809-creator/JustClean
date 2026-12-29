@@ -77,6 +77,7 @@ async function reload() {
 const activeArts = () => S.articles.filter(a => a.active);
 const artName = id => byId(S.articles, id)?.name || '?';
 const brName = id => byId(S.branches, id)?.name || '?';
+const isMainBranchSelected = () => brName(+S.branch) === 'Основной';
 const activeBranches = () => S.branches.filter(b => b.active);
 const multi = () => !S.branch && activeBranches().length > 1;
 const sfx = o => (o && multi() ? ` · ${brName(o.branch_id)}` : '');
@@ -152,10 +153,10 @@ function render() {
     <nav>${tabs.map(([k, t]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${t}</button>`).join('')}</nav>
     <select id="branch-sel" class="branchsel" title="Филиал"><option value="">Все филиалы</option>${opt(activeBranches(), S.branch)}</select>
     <span class="who">${esc(S.user.email)} <span class="badge ${isEditor() ? '' : 'off'}">${isEditor() ? 'редактор' : isOwner() ? 'собственник' : 'просмотр'}</span><button class="link" id="out">Выйти</button></span></div></header>
-    <main>${isOwner() ? '<p class="muted">Отчёты без Мценска. По части филиалов сверка ещё идёт.</p>' : XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
+    <main>${isOwner() ? '<p class="muted">' + (isMainBranchSelected() ? 'Отчёты без Мценска. ' : '') + 'По части филиалов сверка ещё идёт.</p>' : XLS_TABS[S.tab] ? '<div class="xlsbar"><button class="btn" id="xls">Выгрузить в Excel</button></div>' : ''}${view()}</main>`;
   document.querySelectorAll('nav [data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
   $('#out').onclick = async () => { await api.signOut(); S.user = null; renderLogin(); };
-  $('#branch-sel').onchange = () => { S.branch = $('#branch-sel').value; saveBranch(); Object.assign(S.f, { objects: [], account: '', limit: 200 }); S.rep.object = ''; S.ownerObject = ''; render(); };
+  $('#branch-sel').onchange = changeBranch;
   $('#xls') && ($('#xls').onclick = exportXls);
   ({ ops: bindOps, dds: bindRep, opu: bindRep, prof: bindProf, own: bindOwn, cons: bindCons, cal: bindCal, ref: bindRef }[S.tab])();
 }
@@ -512,7 +513,17 @@ const sumOps = (ops, artId, from = null, to = null) => r2(ops.filter(o => o.op_d
 // Возвраты: «Возврат дивидендов <имя>» уменьшает выплаченные дивиденды, «Возврат вложений <имя>» уменьшает вложенное
 const retSum = (ops, name, from = null, to = null) => { const a = S.articles.find(x => x.name === name); return a ? sumOps(ops, a.id, from, to) : 0; };
 const branchProfit = (b, from = '2000-01', to = '2999-12') => profitability({ ops: businessOps().filter(o => o.branch_id === b.id), arts: S.articles, objects: S.objects.filter(o => o.branch_id === b.id), from, to }).total;
+function changeBranch(event) {
+  S.branch = event.target.value;
+  saveBranch();
+  Object.assign(S.f, { objects: [], account: '', limit: 200 });
+  S.rep.object = '';
+  S.ownerObject = '';
+  render();
+}
+
 function bindOwn() {
+  $('#owner-branch').onchange = changeBranch;
   $('#owner-object').onchange = e => {
     S.ownerObject = e.target.value;
     render();
@@ -552,7 +563,7 @@ function viewOwn() {
   const historyStart = new Date(current + '-01T00:00:00Z');
   historyStart.setUTCMonth(historyStart.getUTCMonth() - 3);
   const history = monthList(historyStart.toISOString().slice(0,7), current).slice(0,3);
-  const blocks = activeBranches().filter(b => inBr(b) && (!selected || selected.branch_id === b.id)).map(b => {
+  const blocks = activeBranches().filter(b => (!S.branch || b.id === +S.branch) && (!selected || selected.branch_id === b.id)).map(b => {
     const ops = data.filter(o => o.branch_id === b.id);
     const objects = S.objects.filter(o => o.branch_id === b.id);
     const paid = month => ops.filter(o => ym(o.op_date) === month);
@@ -672,10 +683,11 @@ function viewOwn() {
       </details></div>`;
   });
   return `<div class="card"><h3>Расчёты с собственниками</h3><div class="toolbar"><label>С<input type="month" id="owner-from" value="${from}"></label><label>По<input type="month" id="owner-to" value="${to}"></label>
+    <label>Филиал<select id="owner-branch">${opt(activeBranches(), S.branch, undefined, 'Все филиалы')}</select></label>
     <label>Объект<select id="owner-object">${opt(labeled(choices), selected?.id, undefined, 'Все объекты')}</select></label></div>
     ${selected ? '<p class="muted">Учитываются только операции выбранного объекта. Общие расходы филиала исключены.</p>' : ''}
     ${limited ? '<p class="muted">Выплаты и возмещения доступны в своде по всем объектам.</p>' : ''}
-    <p class="muted">${includeMtsensk ? 'С Мценском' : 'Без Мценска'}. Расчёт за выбранный период без долгов прошлых месяцев. Дивиденды рассчитаны по доле в чистой прибыли с учётом убытков. ${to >= current ? 'Текущий месяц предварительный.' : ''}</p></div>` + blocks.join('');
+    <p class="muted">${isMainBranchSelected() ? (includeMtsensk ? 'С Мценском. ' : 'Без Мценска. ') : ''}Расчёт за выбранный период без долгов прошлых месяцев. Дивиденды рассчитаны по доле в чистой прибыли с учётом убытков. ${to >= current ? 'Текущий месяц предварительный.' : ''}</p></div>` + blocks.join('');
 }
 
 /* ---------- Свод по филиалам ---------- */

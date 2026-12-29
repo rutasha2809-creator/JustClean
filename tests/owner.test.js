@@ -12,7 +12,7 @@ test('Собственник получает только сводные дан
     querySelectorAll: key => key === 'nav [data-tab]' ? nav : []
   };
   const data = {
-    branches: [1,2,3].map(id=>({id, name:'Филиал '+id, active:true})),
+    branches: [1,2,3].map(id=>({id, name:id === 1 ? 'Основной' : 'Филиал '+id, active:true})),
     owners: [{branch_id:1,active:true,name:'Тест',share:50}],
     articles: [{id:1,name:'Оплата',opu_group:'Выручка',kind:'income'}],
     ops: [{branch_id:1,article_id:1,object_id:1,period:'2026-11-01',amount:375}],
@@ -32,6 +32,20 @@ test('Собственник получает только сводные дан
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(loaded,1);
   assert.equal(raw,0);
+  const change = (selector, value) => el(selector).onchange({target:{value}});
+  change('#owner-object', '1');
+  change('#owner-branch', '2');
+  assert.match(el('#app').innerHTML, /<h3>Филиал 2 ·/);
+  assert.doesNotMatch(el('#app').innerHTML, /<h3>(Основной|Филиал 3) ·|Мценск/i);
+  const options = el('#app').innerHTML.match(/id="owner-object">([^]*?)<\/select>/)[1];
+  assert.doesNotMatch(options, /value="1"/);
+  change('#branch-sel', '1');
+  assert.match(el('#app').innerHTML, /id="owner-branch">[^]*?value="1" selected/);
+  assert.match(el('#app').innerHTML, /<h3>Основной ·/);
+  assert.match(el('#app').innerHTML, /Без Мценска\. Расчёт/);
+  change('#owner-branch', '');
+  assert.doesNotMatch(el('#app').innerHTML, /Мценск/i);
+  for (const branch of data.branches) assert.ok(el('#app').innerHTML.includes('<h3>'+branch.name+' ·'));
   for (const link of nav) {
     link.onclick();
     const html = el('#app').innerHTML;
