@@ -24,6 +24,11 @@ export function createApi() {
       fail(error);
       return data;
     },
+    async ownerTaxReserves() {
+      const { data, error } = await sb.rpc('cl_owner_usn_reserves');
+      fail(error);
+      return data || [];
+    },
     async statementBindings(bank) {
       const results=await Promise.all(['cl_statement_account_links','cl_statements'].map(table=>sb.from(table).select('account_id').eq('bank_account',bank)));
       for(const result of results) fail(result.error);

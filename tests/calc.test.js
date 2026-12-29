@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ddsReport, opuReport, profitability, expandPlanned, forecast, balanceAt, checks, internalImbalance, monthList, payCalendar } from '../js/calc.js';
+import { ddsReport, opuReport, profitability, expandPlanned, forecast, balanceAt, checks, internalImbalance, monthList, payCalendar, usnReservePeriod, usnReserves } from '../js/calc.js';
 
 const arts = [
   { id: 1, name: 'Выручка', kind: 'income', dds_section: 'operating', opu_group: 'Выручка', sort: 1 },
@@ -260,4 +260,22 @@ test('Календарь показывает разрыв внутри меся
   const result = payCalendar({...base, ops:[], planned, today:'2026-01-01'});
   assert.deepEqual(result.gaps, [{start:'2026-01-05', end:'2026-01-07', peak:'2026-01-06', amount:300, planned:true}]);
   assert.equal(result.closing,200);
+});
+
+test('УСН: резерв относится к декабрю, а не дате оплаты; не меняет факт и исключает дубль после оплаты', () => {
+  const taxArts = [...arts,{ id:14,name:'Налоги',kind:'expense',opu_group:'Налоги',dds_section:'operating' }];
+  const plan={id:45,branch_id:2,article_id:14,object_id:9,account_id:1,amount:41005,plan_date:'2027-04-28',comment:'[УСН:2026-12] Резерв',recurrence:'none',done_dates:[]};
+  const get=(planned,ops=[])=>usnReserves({planned,ops,arts:taxArts,branchId:2});
+  const expected=[{branch_id:2,period:'2026-12',amount:41005}];
+  assert.deepEqual(get([plan,{...plan,branch_id:1},{...plan,comment:'Обычный налог'},{...plan,recurrence:'monthly'}]),expected);
+  assert.equal(usnReservePeriod(plan),'2026-12');
+  assert.equal(usnReservePeriod({comment:'[УСН:2026-15]'}),null);
+  const payment={...plan,op_date:'2027-04-28',period:'2026-12-01',amount:10005};
+  assert.deepEqual(get([plan],[payment]),[{branch_id:2,period:'2026-12',amount:31000}]);
+  assert.deepEqual(get([plan],[{...payment,amount:41005}]),[]);
+  assert.deepEqual(get([{...plan,done_dates:['2027-04-28']}],[{...payment,amount:41005}]),[]);
+  assert.deepEqual(get([plan],[{...payment,article_id:4}]),expected);
+  const actual=[{branch_id:2,article_id:1,object_id:9,period:'2026-12-01',amount:271123.85}];
+  assert.equal(profitability({ops:actual,arts:taxArts,objects,from:'2026-12',to:'2026-12'}).total.profit,271123.85);
+  assert.equal(expandPlanned([plan],'2027-04-01','2027-04-30')[0].amount,41005);
 });

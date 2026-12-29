@@ -257,6 +257,26 @@ export function profitability({ ops, arts, objects, from, to }) {
   return { rows: list, common, subtotal, total };
 }
 
+// Резерв УСН — только явный разовый план, не фактическая операция.
+// Маркер относится к периоду прибыли, а дата плана — к сроку денежной оплаты.
+export const usnReservePeriod = row => /^\[УСН:(\d{4}-(?:0[1-9]|1[0-2]))\]/u.exec(String(row?.comment || ''))?.[1] || null;
+export function usnReserves({ planned, ops, arts, branchId }) {
+  const am = artMap(arts);
+  const isTax = o => am.get(o.article_id)?.kind === 'expense' && am.get(o.article_id)?.opu_group === 'Налоги';
+  const sums = new Map(), paid = new Map();
+  for (const p of planned) {
+    const m = usnReservePeriod(p);
+    if (!m || p.branch_id !== branchId || !isTax(p) || p.recurrence !== 'none' || (p.done_dates || []).includes(p.plan_date)) continue;
+    sums.set(m, (sums.get(m) || 0) + Number(p.amount));
+  }
+  for (const o of ops) {
+    const m = usnReservePeriod(o);
+    if (!m || o.branch_id !== branchId || !isTax(o) || !o.op_date || ym(o.period) !== m) continue;
+    paid.set(m, (paid.get(m) || 0) + Number(o.amount));
+  }
+  return [...sums].map(([period, amount]) => ({ branch_id: branchId, period, amount: r2(Math.max(0, amount - (paid.get(period) || 0))) })).filter(x => x.amount > 0);
+}
+
 // Платёжный календарь
 const lastDay = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 export function expandPlanned(planned, from, to) {   // from/to 'YYYY-MM-DD'

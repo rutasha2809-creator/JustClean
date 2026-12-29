@@ -1,9 +1,9 @@
 import { readChatFile, duplicateStatus } from './chat-import.js';
 import { readStatement } from './statement.js';
 import { accountBinding, reviewStatement } from './statement-review.js';
-import { createApi } from './api.js';
+import { createApi } from './api.js?v=usn20261229';
 import { rowsFromScreen, downloadXlsx } from './xls.js';
-import { monthList, expandPlanned, isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup } from './calc.js';
+import { monthList, expandPlanned, isAdjustment, signed, ddsReport, opuReport, profitability, payCalendar, balanceAt, checks, internalImbalance, monthLabel, ym, r2, opuGroup, usnReservePeriod, usnReserves } from './calc.js?v=usn20261229';
 
 const recoveryLink = new URLSearchParams(location.search).get('recovery') === '1';
 const recoveryError = new URLSearchParams(location.hash.slice(1)).get('error');
@@ -60,8 +60,8 @@ async function run(fn, okMsg) {
 /* ---------- загрузка ---------- */
 async function reload() {
   if (isOwner()) {
-    const { objects, articles, ops, branches, owners, cash } = await api.ownerReports();
-    Object.assign(S, { objects, articles, ops, branches, owners, cash, accounts: [], planned: [], members: [] });
+    const [{ objects, articles, ops, branches, owners, cash }, taxReserves] = await Promise.all([api.ownerReports(), api.ownerTaxReserves()]);
+    Object.assign(S, { objects, articles, ops, branches, owners, cash, taxReserves, accounts: [], planned: [], members: [] });
     if (!byId(branches, +S.branch)) S.branch = '';
     return;
   }
@@ -569,12 +569,18 @@ function viewOwn() {
     const paid = month => ops.filter(o => ym(o.op_date) === month);
     const sum = (list, test) => r2(list.filter(o => test(articles.get(o.article_id), o)).reduce((n,o) => n + Number(o.amount), 0));
     const tax = a => a?.kind === 'expense' && (a.opu_group === 'Налоги' || /налог|взнос/i.test(a.name));
+    // Резерв относится к филиалу целиком и не распределяется по отдельным объектам.
+    const allReserves = b.id === 2 ? (isOwner() ? (S.taxReserves || []).filter(r => r.branch_id === b.id) :
+      usnReserves({ planned: S.planned, ops: S.ops, arts: S.articles, branchId: b.id })) : [];
+    const reserveByMonth = new Map(allReserves.map(r => [r.period, Number(r.amount)]));
     const results = cols.map(month => {
       const report = profitability({ops, arts:S.articles, objects, from:month, to:month});
       const result = report.total;
       result.healthProfit = report.rows.find(row => row.id === 20)?.profit ?? 0;
       const charges = sum(ops.filter(o => ym(o.period) === month), a => a?.opu_group === 'Налоги' && a.kind === 'expense');
-      return {...result, charges, otherNet:r2(charges-result.tax), received:sum(paid(month), a => a?.opu_group === 'Выручка' && a.kind === 'income'), taxesPaid:sum(paid(month), tax)};
+      const reserve = selected ? 0 : (reserveByMonth.get(month) || 0);
+      return {...result, reserve, distributable:r2(result.profit-reserve), charges, otherNet:r2(charges-result.tax),
+        received:sum(paid(month), a => a?.opu_group === 'Выручка' && a.kind === 'income'), taxesPaid:sum(paid(month), tax)};
     });
     const rows = [];
     const section = label => rows.push({type:'section', label});
@@ -599,6 +605,12 @@ function viewOwn() {
     metric('Прочие доходы за вычетом расходов','otherNet');
     const profit = metric('Чистая прибыль','profit','total');
     rate('Рентабельность по чистой прибыли','profit',profit);
+    const reserveTotal = r2(results.reduce((n,r) => n+r.reserve,0));
+    const distributable = r2(profit-reserveTotal);
+    if (reserveTotal) {
+      metric('Резерв УСН (оценка, не оплачено)','reserve');
+      metric('Прибыль к распределению с резервом','distributable','total');
+    }
     const owners = reportOwners(b).filter(w => !(selected && b.id === 3 && selected.id !== 20 && w.name === 'Андрей'));
     const splitHealth = b.id === 3 && objects.some(o => o.id === 20);
     const allocated = cols.map(() => 0);
@@ -618,7 +630,7 @@ function viewOwn() {
           if (w.name === 'Андрей') return andrey;
           if (w.name === 'Роман') return r2(r.profit - sergey - andrey);
         }
-        const value = full && index === owners.length-1 ? r2(r.profit-allocated[i]) : r2(r.profit*Number(w.share)/100);
+        const value = full && index === owners.length-1 ? r2(r.distributable-allocated[i]) : r2(r.distributable*Number(w.share)/100);
         allocated[i] += value;
         return value;
       });
@@ -647,7 +659,7 @@ function viewOwn() {
         <h3>${esc(w.name)} · ${label}</h3>
         <h4>Дивиденды</h4>
         <table><tbody>
-          ${line('По доле в прибыли',total(shares))}
+          ${line(reserveTotal ? 'По доле после резерва УСН' : 'По доле в прибыли',total(shares))}
           ${line('Получено',total(dividends))}
           ${back.some(Boolean) ? line('Возвращено компании',total(back)) : ''}
           ${balanceLine(due,'Осталось выплатить','Получено сверх доли прибыли')}
@@ -673,6 +685,8 @@ function viewOwn() {
     const source = planned.length ? 'План из платёжного календаря' : enough ? 'Оценка по средним выплатам за ' + perLabel(history[0],history[2]) : 'Недостаточно данных за три месяца';
     return `<div class="card"><h3>${esc(b.name)}${selected ? " · " + esc(selected.name) : ""} · ${perLabel(from,to)}</h3>
       <div class="summary"><span>Чистая прибыль <b>${money(profit)}</b></span>
+        ${reserveTotal ? `<span>Резерв УСН (предварительно) <b>${money(reserveTotal)}</b></span><span>К распределению после резерва <b>${money(distributable)}</b></span>` : ''}
+        ${selected && allReserves.some(r => cols.includes(r.period)) ? '<span class="muted">Резерв УСН учтён только в своде филиала по всем объектам.</span>' : ''}
         <span>Маржинальность <b>${revenue ? fmt(r2(100*margin/revenue))+'%' : '—'}</b></span>
         <span>Рентабельность <b>${revenue ? fmt(r2(100*profit/revenue))+'%' : '—'}</b></span></div>
       <div class="owner-grid">${ownerCards.join('') || '<p>Для филиала ещё не указаны собственники.</p>'}</div>
@@ -762,7 +776,7 @@ function bindCal() {
   }));
   document.querySelectorAll('[data-paid]').forEach(b => (b.onclick = () => {
     const [id, planDate, payDate] = b.dataset.paid.split('|'), p = byId(S.planned, +id), a = byId(S.articles, p.article_id), date = payDate || planDate;
-    openOpForm(null, { branch_id: p.branch_id, op_date: date, account_id: p.account_id || '', article_id: p.article_id, object_id: p.object_id, amount: p.amount, comment: p.comment || '', period: a.opu_group ? date.slice(0, 7) + '-01' : null },
+    openOpForm(null, { branch_id: p.branch_id, op_date: date, account_id: p.account_id || '', article_id: p.article_id, object_id: p.object_id, amount: p.amount, comment: p.comment || '', period: a.opu_group ? (usnReservePeriod(p) || date.slice(0, 7)) + '-01' : null },
       () => api.update('planned', p.id, { done_dates: [...(p.done_dates || []), planDate] }));
   }));
 }
