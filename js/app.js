@@ -625,7 +625,7 @@ function viewOwn() {
       const shares = results.map((r,i) => {
         if (splitHealth) {
           const sergey = r2(r.profit / 2);
-          const andrey = r2(r.healthProfit / 4);
+          const andrey = r2(r.healthProfit * 0.35);
           if (w.name === 'Сергей') return sergey;
           if (w.name === 'Андрей') return andrey;
           if (w.name === 'Роман') return r2(r.profit - sergey - andrey);
@@ -649,8 +649,8 @@ function viewOwn() {
         return `<div class="tablewrap"><table><thead><tr><th>Месяц</th>${head}</tr></thead>
           <tbody>${body}<tr class="total"><td>Итого</td>${cells(series.map(total))}</tr></tbody></table></div>`;
       };
-      const label = selected && splitHealth ? ((selected.id === 20 && w.name !== 'Сергей') ? '25% прибыли' : '50% прибыли') : splitHealth && w.name === 'Андрей' ? '25% только по «Здоровью»'
-        : splitHealth && w.name === 'Роман' ? '25% по «Здоровью», 50% по остальным'
+      const label = selected && splitHealth ? (selected.id === 20 ? ({ 'Андрей': '35% прибыли', 'Роман': '15% прибыли' }[w.name] || '50% прибыли') : '50% прибыли') : splitHealth && w.name === 'Андрей' ? '35% только по «Здоровью»'
+        : splitHealth && w.name === 'Роман' ? '15% по «Здоровью», 50% по остальным'
         : fmt(Number(w.share)) + '% прибыли';
       if (limited) return `<article class="owner-report"><h3>${esc(w.name)} · ${label}</h3>
         <table>${line('По доле в прибыли',total(shares),true)}</table>
